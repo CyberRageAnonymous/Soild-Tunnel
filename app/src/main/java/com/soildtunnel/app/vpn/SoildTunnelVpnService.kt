@@ -231,6 +231,21 @@ class SoildTunnelVpnService : VpnService() {
         }
         DiagnosticsLog.i(TAG, "Connect requested — protocol=${profile.protocol} scan=${profile.scanMode} ip=${profile.ipVersion}")
 
+        // HEAVY never comes back on its own: it re-enters [runSession] with
+        // the next rung until something connects or the user disconnects.
+        if (profile.protocol == Protocol.HEAVY) {
+            heavyLoop(profile)
+            return
+        }
+        runSession(profile)
+    }
+
+    /**
+     * One full session start to finish: pick the strategy, wire the TUN
+     * behind it, then supervise it until it dies (an exception) or the
+     * kill-switch lockdown takes over (a plain return).
+     */
+    private suspend fun runSession(profile: ConnectionProfile) {
         // Tor mode runs its own flow start to finish (no WARP engine, no
         // ladder): it only returns via exception or cancellation.
         if (profile.protocol == Protocol.TOR) {
@@ -248,7 +263,8 @@ class SoildTunnelVpnService : VpnService() {
 
         val resolved: ConnectionProfile =
             when {
-                profile.protocol == Protocol.AUTO -> connectSmartAuto(profile)
+                profile.protocol == Protocol.AUTO || profile.protocol == Protocol.HEAVY ->
+                    connectSmartAuto(profile)
                 // An explicitly chosen protocol keeps that protocol; the
                 // engine still selects its own endpoint (see [directPlan]).
                 profile.protocol == Protocol.TUIC -> {
@@ -288,6 +304,68 @@ class SoildTunnelVpnService : VpnService() {
         startExtras(resolved)
 
         superviseEngine(resolved)
+    }
+
+    /**
+     * HEAVY: the never-give-up path for heavily filtered networks. Every
+     * rung is a full session — Smart Auto's ladder first, then tor through
+     * obfs4, snowflake and meek. A rung only ends once its own supervisor
+     * has burned through every retry, so the loop just moves to the next
+     * one; after the last rung it waits with a capped backoff and starts
+     * over with a fresh network fingerprint — cycling until something
+     * connects or the user disconnects.
+     */
+    private suspend fun heavyLoop(requested: ConnectionProfile) {
+        val waits = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L, 300_000L, 600_000L)
+        var rung = 0
+        var waitIdx = 0
+        while (true) {
+            if (rung == 0) {
+                Diagnostics.resetChecks()
+                EngineMeta.reset()
+                SoildTunnelController.setState(ConnectionState.Launching)
+                updateNotification(getString(R.string.state_analyzing))
+            } else {
+                SoildTunnelController.setState(ConnectionState.Reconnecting(rung + 1, 4))
+                updateNotification(getString(R.string.heavy_escalating))
+                // A beat so the escalation is visible before tor takes the
+                // notification over with its own bootstrap line.
+                delay(1_200L)
+            }
+            val rungProfile = when (rung) {
+                0 -> requested
+                1 -> requested.copy(protocol = Protocol.TOR, torTransport = TorTransport.OBFS4)
+                2 -> requested.copy(protocol = Protocol.TOR, torTransport = TorTransport.SNOWFLAKE)
+                else -> requested.copy(protocol = Protocol.TOR, torTransport = TorTransport.MEEK)
+            }
+            DiagnosticsLog.i(
+                TAG,
+                "Heavy: rung ${rung + 1} of 4 — " +
+                    (if (rung == 0) "smart ladder" else "tor/${rungProfile.torTransport}"),
+            )
+            try {
+                runSession(rungProfile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DiagnosticsLog.w(TAG, "Heavy: rung ${rung + 1} died — ${e.message ?: e.javaClass.simpleName}")
+            }
+            // A disconnect or the kill-switch lockdown already owns the
+            // session now — leave without touching the UI.
+            if (!currentScopeActive()) return
+            cleanupNativeOnly()
+            rung++
+            if (rung > 3) {
+                rung = 0
+                val wait = waits[waitIdx.coerceAtMost(waits.lastIndex)]
+                waitIdx++
+                val seconds = wait / 1000
+                SoildTunnelController.setState(ConnectionState.Connecting)
+                updateNotification(getString(R.string.heavy_waiting, seconds))
+                DiagnosticsLog.i(TAG, "Heavy: every method blocked — retrying the ladder in ${seconds}s.")
+                delay(wait)
+            }
+        }
     }
 
     /**
@@ -972,6 +1050,11 @@ class SoildTunnelVpnService : VpnService() {
         val chain = requested.chainMode
         if (chain == ChainMode.OFF) return requested
         if (requested.proxyMode) throw IllegalStateException(getString(R.string.err_chain_proxy))
+        // Heavy mode picks its own path per rung — an engine rung under a
+        // chain tor would fight the tor rungs it escalates into.
+        if (requested.protocol == Protocol.HEAVY) {
+            throw IllegalStateException(getString(R.string.err_chain_heavy))
+        }
         if (requested.protocol == Protocol.TOR) {
             throw IllegalStateException(getString(R.string.err_chain_tor_over_tor))
         }

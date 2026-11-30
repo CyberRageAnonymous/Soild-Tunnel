@@ -23,7 +23,9 @@ enum class Scene(val id: String) {
             scanMode = ScanMode.BALANCED,
             fragment = false,
             ech = false,
-            protocol = if (p.protocol == Protocol.TOR || p.protocol == Protocol.TUIC) p.protocol else Protocol.AUTO,
+            protocol = if (p.protocol == Protocol.TOR || p.protocol == Protocol.TUIC ||
+                p.protocol == Protocol.HEAVY
+            ) p.protocol else Protocol.AUTO,
         )
     },
 

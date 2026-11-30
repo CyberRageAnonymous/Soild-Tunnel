@@ -7,6 +7,7 @@
 
     <string name="protocol">پروتکل</string>
     <string name="protocol_auto">هوشمند</string>
+    <string name="protocol_heavy">فیلترینگ سنگین</string>
     <string name="protocol_masque">MASQUE</string>
     <string name="protocol_soild">Soild</string>
     <string name="protocol_wireguard">WireGuard</string>
@@ -42,6 +43,8 @@
     <string name="state_connecting">در حال اتصال…</string>
     <string name="state_connected">متصل</string>
     <string name="state_reconnecting">اتصال مجدد…</string>
+    <string name="heavy_escalating">فیلترینگ سنگین — روش بعدی…</string>
+    <string name="heavy_waiting">همه روش‌ها مسدود شدند — %1$d ثانیه دیگر…</string>
     <string name="state_disconnecting">در حال قطع…</string>
     <string name="state_error">اتصال ناموفق</string>
 
@@ -410,6 +413,7 @@
     <string name="err_chain_proxy">زنجیرهٔ پروتکل به VPN سیستم نیاز دارد، برای همین در حالت پروکسی در دسترس نیست.</string>
     <string name="err_chain_tor_over_tor">تور را نمی‌شود روی خود تور سوار کرد.</string>
     <string name="err_chain_udp">این پروتکل با UDP حرف می‌زند و تور آن را حمل نمی‌کند. برای زنجیره MASQUE یا SOILD را انتخاب کن.</string>
+    <string name="err_chain_heavy">حالت فیلترینگ سنگین مستقل است — اول زنجیره را خاموش کن.</string>
     <string name="tls_fp_label">شکل ClientHello</string>
     <string name="tls_fp_off">خاموش (پیش‌فرض)</string>
     <string name="tls_fp_chrome">شبیه Chrome</string>

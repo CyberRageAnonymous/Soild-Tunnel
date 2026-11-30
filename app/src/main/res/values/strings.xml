@@ -7,6 +7,7 @@
 
     <string name="protocol">Protocol</string>
     <string name="protocol_auto">Smart</string>
+    <string name="protocol_heavy">Heavy Censorship</string>
     <string name="protocol_masque">MASQUE</string>
     <string name="protocol_soild">Soild</string>
     <string name="protocol_wireguard">WireGuard</string>
@@ -42,6 +43,8 @@
     <string name="state_connecting">Connecting…</string>
     <string name="state_connected">Connected</string>
     <string name="state_reconnecting">Reconnecting…</string>
+    <string name="heavy_escalating">Heavy censorship — trying the next method…</string>
+    <string name="heavy_waiting">All methods blocked — retrying in %1$d s…</string>
     <string name="state_disconnecting">Disconnecting…</string>
     <string name="state_error">Connection failed</string>
 
@@ -415,6 +418,7 @@
     <string name="err_chain_proxy">A protocol chain needs the system VPN, so it is unavailable in proxy mode.</string>
     <string name="err_chain_tor_over_tor">Tor cannot be stacked on top of Tor.</string>
     <string name="err_chain_udp">This protocol speaks UDP, which Tor cannot carry. Pick MASQUE or SOILD for a chain.</string>
+    <string name="err_chain_heavy">Heavy mode runs on its own — turn off the chain first.</string>
     <string name="tls_fp_label">ClientHello shape</string>
     <string name="tls_fp_off">Off (default)</string>
     <string name="tls_fp_chrome">Chrome-like</string>

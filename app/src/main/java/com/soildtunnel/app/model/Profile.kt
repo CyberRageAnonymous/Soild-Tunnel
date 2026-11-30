@@ -1,8 +1,12 @@
 package com.soildtunnel.app.model
 
 
-/** Transport protocol, mapped 1:1 to the desktop app's CLI flags. */
-enum class Protocol { AUTO, MASQUE, SOILD, WIREGUARD, GOOL, TOR, TUIC }
+/**
+ * Transport protocol, mapped 1:1 to the desktop app's CLI flags — except
+ * AUTO and HEAVY, which the app resolves to a concrete strategy before the
+ * engine ever sees them.
+ */
+enum class Protocol { AUTO, HEAVY, MASQUE, SOILD, WIREGUARD, GOOL, TOR, TUIC }
 
 /**
  * How gool runs (only used when [Protocol] is GOOL).
@@ -323,6 +327,9 @@ data class ConnectionProfile(
             // fingerprints the network's DPI and resolves AUTO to a concrete,
             // tuned protocol BEFORE launch. Kept only for exhaustiveness.
             Protocol.AUTO -> { /* resolved by SmartAuto before launch */ }
+            // HEAVY never reaches the engine either: heavyLoop walks Smart
+            // Auto's ladder first, then tor's bridge transports.
+            Protocol.HEAVY -> { /* resolved by heavyLoop before launch */ }
             // TOR never reaches the engine either: Tor mode runs the tor
             // daemon plus the TUN bridge, the WARP engine stays off.
             Protocol.TOR -> { /* handled app-side, see TorManager */ }

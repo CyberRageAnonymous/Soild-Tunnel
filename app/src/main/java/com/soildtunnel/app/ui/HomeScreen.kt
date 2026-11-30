@@ -267,7 +267,7 @@ fun HomeScreen(
                     if (drawerVisible) {
                         DrawerStatusCard(
                             state = state,
-                            isTor = profile.protocol == Protocol.TOR,
+                            isTor = isTorPath(profile),
                         )
 
                         Spacer(Modifier.height(18.dp))
@@ -466,7 +466,7 @@ fun HomeScreen(
                 // Server pill — only WARP×2 has a real node console. Smart picks its
                 // own gateway, MASQUE and WireGuard dial the same Cloudflare anycast
                 // edge, and Tor shows its exit pill above.
-                if (profile.protocol == Protocol.TOR) {
+                if (isTorPath(profile)) {
                     TorExitPill(
                         exitCountry = profile.torExitCountry,
                         enabled = state.isConnected,
@@ -494,13 +494,13 @@ fun HomeScreen(
                 // telemetry console - see ConnectionCard.
                 ConnectionCard(
                     connected = state.isConnected,
-                    statusTitle = stateTitle(state, profile.protocol == Protocol.TOR),
+                    statusTitle = stateTitle(state, isTorPath(profile)),
                     statusCaption = stateSubtitle(state),
                     connectedSince = connectedSince,
                     ipInfo = ipInfo,
                     ipLoading = ipLoading,
                     error = state is ConnectionState.Error,
-                    socksPort = if (profile.protocol == Protocol.TOR) TorManager.socksPort
+                    socksPort = if (isTorPath(profile)) TorManager.socksPort
                     else TunnelConfig.SOCKS_PORT,
                 )
 
@@ -823,6 +823,14 @@ private fun HomePingBadge(nodeId: String) {
         )
     }
 }
+
+/**
+ * Tor carries the traffic when TOR is picked, and whenever a HEAVY rung
+ * has escalated onto one of tor's bridge transports.
+ */
+private fun isTorPath(profile: ConnectionProfile): Boolean =
+    profile.protocol == Protocol.TOR ||
+        (profile.protocol == Protocol.HEAVY && TorManager.isAlive())
 
 @Composable
 private fun stateTitle(state: ConnectionState, isTor: Boolean = false): String = when (state) {
