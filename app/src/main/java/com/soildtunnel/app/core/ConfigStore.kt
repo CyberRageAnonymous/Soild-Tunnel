@@ -130,13 +130,25 @@ object ConfigStore {
             list
         }
 
-    /** The config the user tapped in the list, if they pinned one. */
-    fun selectedUri(context: Context): String? =
-        prefs(context).getString(KEY_SELECTED, null)?.takeIf { it.isNotBlank() }
+    /**
+     * The config the user tapped in the list, if they pinned one in the list
+     * that is in use. The pin carries the list it was taken from, so opening
+     * the other card cannot leave a stale pick behind.
+     */
+    fun selectedUri(context: Context): String? {
+        loadListId(context)
+        val raw = prefs(context).getString(KEY_SELECTED, null) ?: return null
+        val sep = raw.indexOf('|')
+        // A pin saved before the lists existed has no prefix; keep it working.
+        if (sep < 0) return raw.takeIf { it.isNotBlank() }
+        if (raw.substring(0, sep) != listId.value.name) return null
+        return raw.substring(sep + 1).takeIf { it.isNotBlank() }
+    }
 
-    /** Pins an entry to be tried first on the next connect; null clears it. */
-    fun select(context: Context, uri: String?) {
-        prefs(context).edit().putString(KEY_SELECTED, uri).apply()
+    /** Pins an entry as the only one the next connect uses; null clears it. */
+    fun select(context: Context, uri: String?, list: ListId = listId.value) {
+        val stored = uri?.let { "${list.name}|$it" }
+        prefs(context).edit().putString(KEY_SELECTED, stored).apply()
     }
 
     /** Returns a list no older than [TTL_MS], fetching one when needed. */

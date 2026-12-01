@@ -396,7 +396,8 @@
     <string name="config_soild_section">کانفیگ‌های Soild</string>
     <string name="config_soild_empty">الان کانفیگ Soild نیست — به کانفیگ‌های عمومی برو یا به‌روزرسانی بزن.</string>
     <string name="config_soild_note">کانفیگ‌های این فهرست را SoildTunnel منتشر می‌کند.</string>
-    <string name="config_pick_hint">برای اینکه یک کانفیگ زودتر از همه امتحان شود، روی آن بزن.</string>
+    <string name="config_pick_hint">برای اینکه فقط به یک کانفیگ وصل شوی، روی آن بزن.</string>
+    <string name="config_unpin_hint">فقط از کانفیگ تیک‌خورده استفاده می‌شود. برای برگشتن به کل فهرست، دوباره روی آن بزن.</string>
     <string name="config_privacy_note">این‌ها کانفیگ‌های رایگان عمومی‌اند که غریبه‌ها نگه‌داری می‌کنند. ترافیک تو از سرورهای آن‌ها خارج می‌شود؛ پس این حالت را آخرین راه‌حل بدان، نه تونل خصوصی.</string>
     <string name="config_starting">در حال روشن کردن حالت Config…</string>
     <string name="config_trying">در حال امتحان کانفیگ %1$d از %2$d…</string>

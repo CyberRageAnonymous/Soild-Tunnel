@@ -472,6 +472,8 @@ private fun ConfigSection(list: ConfigStore.ListId) {
         // A refresh left over from the other list must not block this one.
         refreshing = false
         runCatching { ConfigStore.selectList(context, list) }
+        // The pin belongs to a list, so re-read it once this one is active.
+        selected = ConfigStore.selectedUri(context)
         if (ConfigStore.configs.value.isEmpty()) refresh()
     }
 
@@ -510,10 +512,11 @@ private fun ConfigSection(list: ConfigStore.ListId) {
                         modifier = Modifier
                             .fillMaxWidth()
                             // Tapping the pinned entry unpins it; any other
-                            // entry becomes the one tried first on connect.
+                            // entry becomes the only one the next connect
+                            // uses, instead of a head start on the rest.
                             .clickable {
                                 selected = if (pinned) null else cfg.uri
-                                ConfigStore.select(context, selected)
+                                ConfigStore.select(context, selected, list)
                             }
                             .padding(vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -550,7 +553,12 @@ private fun ConfigSection(list: ConfigStore.ListId) {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            HelperText(stringResource(R.string.config_pick_hint))
+            HelperText(
+                stringResource(
+                    if (selected == null) R.string.config_pick_hint
+                    else R.string.config_unpin_hint,
+                ),
+            )
         }
 
         Spacer(Modifier.height(12.dp))

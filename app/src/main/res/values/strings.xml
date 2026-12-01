@@ -397,7 +397,8 @@
     <string name="config_soild_section">Soild Configs</string>
     <string name="config_soild_empty">No Soild configs right now — switch to Public configs or refresh.</string>
     <string name="config_soild_note">Configs on this list are published by SoildTunnel.</string>
-    <string name="config_pick_hint">Tap a config to make it the first one tried.</string>
+    <string name="config_pick_hint">Tap a config to connect to that one only.</string>
+    <string name="config_unpin_hint">Only the checked config is used. Tap it again to go back to the whole list.</string>
     <string name="config_privacy_note">These are free public configs run by strangers. Your traffic exits on their servers, so treat this mode as a last resort, not a private tunnel.</string>
     <string name="config_starting">Starting config mode…</string>
     <string name="config_trying">Trying config %1$d of %2$d…</string>

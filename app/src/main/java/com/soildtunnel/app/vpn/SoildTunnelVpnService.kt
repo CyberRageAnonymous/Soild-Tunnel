@@ -48,6 +48,7 @@ import com.soildtunnel.app.core.ConfigStore
 import com.soildtunnel.app.core.FreeConfig
 import com.soildtunnel.app.core.TorManager
 import com.soildtunnel.app.core.TunnelConfig
+import com.soildtunnel.app.core.XrayConfig
 import com.soildtunnel.app.core.XrayManager
 import com.soildtunnel.app.model.ChainMode
 import com.soildtunnel.app.model.ConnectionProfile
@@ -542,19 +543,29 @@ class SoildTunnelVpnService : VpnService() {
     }
 
     /**
-     * The list the session walks, with the pinned entry moved to the front.
-     * An empty result is not a dead end: an unpublished Soild list hands the
-     * session the public aggregators instead of failing outright.
+     * The list the session walks. A pinned entry is the whole list: the user
+     * chose it, so the session connects to that config or reports a failure —
+     * it never drifts onto the ones they passed over. It is rebuilt from the
+     * share link itself, so a refresh that drops the entry cannot change what
+     * was picked. An empty result is not a dead end: an unpublished Soild
+     * list hands the session the public aggregators instead of failing
+     * outright.
      */
     private suspend fun loadConfigs(force: Boolean = false): List<FreeConfig> {
-        var list = withSelection(
-            if (force) ConfigStore.refresh(this) else ConfigStore.ensureFresh(this),
-        )
-        if (list.isEmpty()) list = withSelection(ConfigStore.refresh(this))
+        val uri = ConfigStore.selectedUri(this)
+        if (uri != null) {
+            val pinned = XrayConfig.parse(uri)
+            if (pinned == null) {
+                DiagnosticsLog.w(TAG, "Pinned config no longer parses — nothing left to try.")
+            }
+            return listOfNotNull(pinned)
+        }
+        var list = if (force) ConfigStore.refresh(this) else ConfigStore.ensureFresh(this)
+        if (list.isEmpty()) list = ConfigStore.refresh(this)
         if (list.isEmpty() && ConfigStore.listId.value == ConfigStore.ListId.SOILD) {
             DiagnosticsLog.w(TAG, "Soild list is empty — using public configs instead.")
             ConfigStore.selectList(this, ConfigStore.ListId.PUBLIC)
-            list = withSelection(ConfigStore.refresh(this))
+            list = ConfigStore.refresh(this)
         }
         return list
     }
@@ -566,11 +577,16 @@ class SoildTunnelVpnService : VpnService() {
      * whole list pulls a fresh batch once — these configs are gone in
      * minutes, so the list the session started with is rarely the list that
      * still works.
+     *
+     * A pinned session holds exactly one entry, so there is nothing to walk:
+     * it gets a couple of goes at that config and then reports the failure,
+     * instead of spending the whole budget re-trying the same address.
      */
     private suspend fun tryConfigs(list: List<FreeConfig>): Boolean {
         var current = list
         var attempts = 0
-        val limit = (current.size * 2).coerceAtLeast(20)
+        val pinned = ConfigStore.selectedUri(this) != null
+        val limit = if (pinned) 2 else (current.size * 2).coerceAtLeast(20)
         while (attempts < limit && current.isNotEmpty()) {
             if (!currentScopeActive()) return false
             if (configCursor >= current.size) {
@@ -676,18 +692,6 @@ class SoildTunnelVpnService : VpnService() {
                 throw IllegalStateException(getString(R.string.err_config_died))
             }
         }
-    }
-
-    /**
-     * Moves the config the user pinned in the settings list to the front, so
-     * the session tries that entry first and still falls through to the rest
-     * when it is dead — public entries expire within minutes, so a pin can
-     * never be the only thing tried.
-     */
-    private fun withSelection(list: List<FreeConfig>): List<FreeConfig> {
-        val uri = ConfigStore.selectedUri(this) ?: return list
-        if (list.none { it.uri == uri }) return list
-        return list.filter { it.uri == uri } + list.filter { it.uri != uri }
     }
 
     /** Starts the next healthy config and reports whether one was found. */
