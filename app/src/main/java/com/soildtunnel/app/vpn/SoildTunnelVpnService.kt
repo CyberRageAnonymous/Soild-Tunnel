@@ -509,14 +509,15 @@ class SoildTunnelVpnService : VpnService() {
     private suspend fun connectConfig(profile: ConnectionProfile) {
         SoildTunnelController.setState(ConnectionState.Launching)
         updateNotification(getString(R.string.config_starting))
-        DiagnosticsLog.i(TAG, "Config: loading public configs…")
+        DiagnosticsLog.i(TAG, "Config: loading ${ConfigStore.listId.value.name.lowercase()} configs…")
         lockdownTunActive = false
         cleanupNativeOnly()
 
-        if (ConfigStore.ensureFresh(this).isEmpty()) {
+        val configs = loadConfigs()
+        if (configs.isEmpty()) {
             throw IllegalStateException(getString(R.string.err_config_none))
         }
-        if (!tryConfigs()) {
+        if (!tryConfigs(configs)) {
             if (profile.killSwitch || profile.strictKillSwitch) {
                 enterLockdown(profile)
                 return
@@ -541,6 +542,24 @@ class SoildTunnelVpnService : VpnService() {
     }
 
     /**
+     * The list the session walks, with the pinned entry moved to the front.
+     * An empty result is not a dead end: an unpublished Soild list hands the
+     * session the public aggregators instead of failing outright.
+     */
+    private suspend fun loadConfigs(force: Boolean = false): List<FreeConfig> {
+        var list = withSelection(
+            if (force) ConfigStore.refresh(this) else ConfigStore.ensureFresh(this),
+        )
+        if (list.isEmpty()) list = withSelection(ConfigStore.refresh(this))
+        if (list.isEmpty() && ConfigStore.listId.value == ConfigStore.ListId.SOILD) {
+            DiagnosticsLog.w(TAG, "Soild list is empty — using public configs instead.")
+            ConfigStore.selectList(this, ConfigStore.ListId.PUBLIC)
+            list = withSelection(ConfigStore.refresh(this))
+        }
+        return list
+    }
+
+    /**
      * Walks the ranked list from the cursor until one both starts (Xray
      * rejects a bad config by exiting, which fails the local port wait) and
      * passes the fast end-to-end probe plus the full self-test. Burning the
@@ -548,28 +567,27 @@ class SoildTunnelVpnService : VpnService() {
      * minutes, so the list the session started with is rarely the list that
      * still works.
      */
-    private suspend fun tryConfigs(): Boolean {
-        var list = withSelection(ConfigStore.ensureFresh(this))
-        if (list.isEmpty()) list = withSelection(ConfigStore.refresh(this))
+    private suspend fun tryConfigs(list: List<FreeConfig>): Boolean {
+        var current = list
         var attempts = 0
-        val limit = (list.size * 2).coerceAtLeast(20)
-        while (attempts < limit && list.isNotEmpty()) {
+        val limit = (current.size * 2).coerceAtLeast(20)
+        while (attempts < limit && current.isNotEmpty()) {
             if (!currentScopeActive()) return false
-            if (configCursor >= list.size) {
+            if (configCursor >= current.size) {
                 configCursor = 0
-                val fresh = ConfigStore.refresh(this)
+                val fresh = loadConfigs(force = true)
                 if (fresh.isEmpty()) return false
-                list = withSelection(fresh)
+                current = fresh
             }
-            val cfg = list[configCursor]
+            val cfg = current[configCursor]
             configCursor++
             attempts++
             updateNotification(
-                getString(R.string.config_trying, minOf(configCursor, list.size), list.size),
+                getString(R.string.config_trying, minOf(configCursor, current.size), current.size),
             )
             DiagnosticsLog.i(
                 TAG,
-                "Config ${configCursor}/${list.size}: ${cfg.type} ${cfg.host}:${cfg.port}",
+                "Config ${configCursor}/${current.size}: ${cfg.type} ${cfg.host}:${cfg.port}",
             )
             try {
                 XrayManager.start(this, cfg)
@@ -579,19 +597,14 @@ class SoildTunnelVpnService : VpnService() {
                 DiagnosticsLog.w(TAG, "Config did not start — ${e.message}")
                 continue
             }
-            // The local port answers even for a dead node; only the CONNECT
-            // probe proves the node still opens real upstream connections.
+            // The probe only passes when real traffic comes back through the
+            // tunnel, so a failure here is the node being gone — whether the
+            // local process is still up says nothing about that.
             if (!XrayManager.probe()) {
-                // A dead daemon says nothing about the node — only about the
-                // entry, so move on. A live daemon with a failed CONNECT is
-                // ambiguous (filtered target, node refusing this host), so the
-                // full self-test gets the last word instead of a cheap probe.
-                if (!XrayManager.isAlive()) {
-                    XrayManager.stop()
-                    DiagnosticsLog.w(TAG, "Config probe failed and xray is gone — moving on.")
-                    continue
-                }
-                DiagnosticsLog.w(TAG, "Config probe failed with xray alive — full self-test decides.")
+                val alive = XrayManager.isAlive()
+                XrayManager.stop()
+                DiagnosticsLog.w(TAG, "Config probe failed (xray alive=$alive) — moving on.")
+                continue
             }
             val healthy = runCatching {
                 Diagnostics.run(port = XrayManager.SOCKS_PORT, graceMs = CONFIG_DIAGNOSTIC_GRACE_MS)
@@ -680,7 +693,8 @@ class SoildTunnelVpnService : VpnService() {
     /** Starts the next healthy config and reports whether one was found. */
     private suspend fun rotateConfig(): Boolean {
         XrayManager.stop()
-        if (!tryConfigs()) return false
+        val list = loadConfigs()
+        if (list.isEmpty() || !tryConfigs(list)) return false
         SoildTunnelController.setState(ConnectionState.Connected("$SOCKS_HOST:${XrayManager.SOCKS_PORT}"))
         updateNotification(getString(R.string.state_connected))
         DiagnosticsLog.i(TAG, "Rotated onto a fresh config.")

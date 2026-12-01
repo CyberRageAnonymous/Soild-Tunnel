@@ -47,11 +47,11 @@ import androidx.compose.ui.unit.LayoutDirection
  * LTR, so this field pins BOTH the layout direction and the text
  * direction to LTR.
  *
- * Additionally, every character is normalized on input: Eastern-Arabic
- * digit variants become ASCII 0-9, and Arabic separators become '.' / ','.
- * and ',', and invisible BiDi control marks that some keyboards insert are
- * stripped — so a value typed with a Persian keyboard is still a valid
- * ip:port for the engine.
+ * On top of that, every character is normalized on input: Eastern-Arabic
+ * digit variants become ASCII 0-9, Arabic separators become '.' / ',', and
+ * the invisible BiDi control marks some keyboards insert are stripped — so
+ * a value typed with a Persian keyboard is still a valid ip:port for the
+ * engine.
  *
  * Use this for EVERY technical text input in the app — never a bare
  * [OutlinedTextField] — so the bug cannot come back in any screen.

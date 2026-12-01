@@ -201,6 +201,10 @@
     <string name="update_available">به‌روزرسانی موجود است</string>
     <string name="update_version">v%1$s</string>
     <string name="update_dismiss">رد کردن</string>
+    <string name="update_downloading">در حال دریافت به‌روزرسانی… %1$d%%</string>
+    <string name="update_error">به‌روزرسانی ناموفق بود: %1$s</string>
+    <string name="update_error_signer">فایل دریافت‌شده با امضای این برنامه نیست</string>
+    <string name="update_permission_needed">در تنظیمات نصب از این برنامه را مجاز کن، بعد دوباره بزن.</string>
 
     <!-- Language selector -->
     <string name="lang_title">زبان</string>
@@ -387,6 +391,11 @@
     <string name="config_refresh">به‌روزرسانی فهرست</string>
     <string name="config_loading">در حال دریافت کانفیگ‌ها…</string>
     <string name="config_empty">هنوز کانفیگی نیست — برای دریافت، به‌روزرسانی را بزن.</string>
+    <string name="config_list_active">در حال استفاده</string>
+    <string name="config_list_inactive">برای جابه‌جایی بزن</string>
+    <string name="config_soild_section">کانفیگ‌های Soild</string>
+    <string name="config_soild_empty">الان کانفیگ Soild نیست — به کانفیگ‌های عمومی برو یا به‌روزرسانی بزن.</string>
+    <string name="config_soild_note">کانفیگ‌های این فهرست را SoildTunnel منتشر می‌کند.</string>
     <string name="config_pick_hint">برای اینکه یک کانفیگ زودتر از همه امتحان شود، روی آن بزن.</string>
     <string name="config_privacy_note">این‌ها کانفیگ‌های رایگان عمومی‌اند که غریبه‌ها نگه‌داری می‌کنند. ترافیک تو از سرورهای آن‌ها خارج می‌شود؛ پس این حالت را آخرین راه‌حل بدان، نه تونل خصوصی.</string>
     <string name="config_starting">در حال روشن کردن حالت Config…</string>

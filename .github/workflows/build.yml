@@ -295,7 +295,7 @@ jobs:
             # a different certificate than the one shipped with, the
             # build FAILS here instead of shipping an APK users cannot install
             # on top of their current version.
-            # Robust fingerprint extraction. The previous pattern required an
+            # Fingerprint extraction. The previous pattern required an
             # exact "Signer #1 certificate SHA-256 digest: " prefix and matched
             # nothing on this runner, so an EMPTY fingerprint was pinned and the
             # whole over-install guarantee silently became a no-op. Now we grab

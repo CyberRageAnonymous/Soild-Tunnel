@@ -29,12 +29,16 @@ object XrayManager {
     private const val GRACEFUL_EXIT_MS = 500L
     private const val REAP_MS = 250L
     private const val PORT_RELEASE_TIMEOUT_MS = 1_500L
-    // Two targets, so a dead node must not burn more than ~6 s of the
+    // Two targets, so a dead node must not burn more than ~8 s of the
     // candidate budget before the list moves on.
-    private const val PROBE_TIMEOUT_MS = 3_000
+    private const val PROBE_TIMEOUT_MS = 4_000
 
-    /** CONNECT targets tried in order until one of them opens. */
-    private val PROBE_TARGETS = listOf("1.1.1.1" to 443, "www.gstatic.com" to 443)
+    /**
+     * Plain HTTP targets. Port 80 on the second, because a node that only
+     * carries web traffic still answers there while some exits refuse 443
+     * to anything but a TLS handshake.
+     */
+    private val PROBE_TARGETS = listOf("1.1.1.1" to 443, "www.gstatic.com" to 80)
 
     private val lock = Any()
     private var process: Process? = null
@@ -135,13 +139,13 @@ object XrayManager {
 
     /**
      * Cheap end-to-end liveness check: a SOCKS5 CONNECT through Xray to a
-     * stable public host. The reply only arrives once Xray has opened the
-     * real upstream connection, so success means the node actually routes
-     * traffic — unlike the local port, which answers even for dead nodes.
+     * stable public host, then a plain HTTP request over that tunnel.
      *
-     * Two targets, on purpose: the bare IP needs no resolver anywhere on the
-     * path, and the domain covers exits that only carry web traffic. Either
-     * answer counts as a working node.
+     * The request is the point. Xray answers CONNECT the moment it accepts
+     * the request, before the outbound has even been dialled, so the reply
+     * byte reads "open" for a node that is long dead — only bytes coming
+     * back prove the node still carries traffic. Two targets, so a single
+     * filtered host does not fail a working node.
      */
     fun probe(timeoutMs: Int = PROBE_TIMEOUT_MS): Boolean =
         PROBE_TARGETS.any { (host, port) -> probeOnce(host, port, timeoutMs) }
@@ -180,14 +184,29 @@ object XrayManager {
                 }.array()
                 out.write(request)
                 out.flush()
-                val reply = readFully(input, 4)
-                val ok = reply[0] == 0x05.toByte() && reply[1] == 0x00.toByte()
-                if (ok) {
-                    DiagnosticsLog.d(TAG, "probe[$host]: upstream open after ${since()}")
-                } else {
+                val reply = readSocksReply(input)
+                if (reply.size < 4 || reply[0] != 0x05.toByte() || reply[1] != 0x00.toByte()) {
                     // 1 = general failure, 2 = not allowed, 3 = network,
                     // 4 = host unreachable, 5 = refused.
                     DiagnosticsLog.w(TAG, "probe[$host]: CONNECT refused (${hex(reply)}) after ${since()}")
+                    return false
+                }
+
+                // From here the tunnel itself is the only thing being tested.
+                out.write(
+                    "GET / HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n"
+                        .toByteArray(Charsets.US_ASCII),
+                )
+                out.flush()
+                val head = readHead(input, 5)
+                val ok = head.size == 5 && String(head, Charsets.US_ASCII) == "HTTP/"
+                if (ok) {
+                    DiagnosticsLog.d(TAG, "probe[$host]: traffic returned after ${since()}")
+                } else {
+                    DiagnosticsLog.w(
+                        TAG,
+                        "probe[$host]: no data came back through the tunnel after ${since()}",
+                    )
                 }
                 ok
             }
@@ -200,6 +219,22 @@ object XrayManager {
     private fun hex(bytes: ByteArray): String =
         bytes.joinToString("") { "%02x".format(it) }
 
+    /** Reads up to [count] bytes, stopping at EOF instead of throwing. */
+    private fun readHead(input: InputStream, count: Int): ByteArray {
+        val buf = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val n = try {
+                input.read(buf, offset, count - offset)
+            } catch (_: Exception) {
+                -1
+            }
+            if (n <= 0) break
+            offset += n
+        }
+        return buf.copyOf(offset)
+    }
+
     private fun readFully(input: InputStream, count: Int): ByteArray {
         val buf = ByteArray(count)
         var offset = 0
@@ -209,6 +244,22 @@ object XrayManager {
             offset += n
         }
         return buf
+    }
+
+    /**
+     * A SOCKS5 reply is 4 bytes plus an address of its own length, and every
+     * byte of it has to be consumed — the bytes left behind are read as the
+     * first record of whatever protocol follows and break its handshake.
+     */
+    private fun readSocksReply(input: InputStream): ByteArray {
+        val head = readFully(input, 4)
+        val extra = when (head[3].toInt() and 0xff) {
+            0x01 -> 4 + 2
+            0x04 -> 16 + 2
+            0x03 -> (readFully(input, 1)[0].toInt() and 0xff) + 2
+            else -> 0
+        }
+        return if (extra > 0) head + readFully(input, extra) else head
     }
 
     /** Blocks until xray exits or [timeoutMs] elapses; true when it exited. */

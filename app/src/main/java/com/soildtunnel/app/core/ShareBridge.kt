@@ -42,7 +42,7 @@ object ShareBridge {
      * once into another app (Telegram, a browser) and the address
      * keeps working across every reconnect.
      *
-     * ### Why these are not the "classic" proxy ports
+     * Why they are not the "classic" proxy ports:
      *
      * The well-known 10808/10809 pair is claimed by several mainstream VPN
      * clients (SOCKS5/HTTP defaults), so users running more than one proxy
@@ -56,7 +56,7 @@ object ShareBridge {
      * traffic into whichever tunnel happened to own the port that minute —
      * a routing conflict with real privacy consequences.
      *
-     * SoildTunnel sits one slot up at **10810/10811**, which sit in the same
+     * SoildTunnel sits one slot up at 10810/10811, which sit in the same
      * easy-to-remember block but are claimed by no mainstream client, and adds
      * an explicit pre-bind conflict check ([describePortHolder]) so a genuine
      * collision is reported in plain language instead of a bare stack trace.

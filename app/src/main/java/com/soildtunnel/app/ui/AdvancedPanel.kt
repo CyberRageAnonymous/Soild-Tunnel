@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -129,14 +130,40 @@ fun AdvancedPanel(
             }
         }
         if (profile.protocol == Protocol.CONFIG) {
+            // Opening a card is what puts its list in use, so the subtitle
+            // keeps the choice visible while both cards are collapsed.
+            val panelContext = LocalContext.current
+            val activeList by remember(panelContext) { ConfigStore.listFlow(panelContext) }.collectAsState()
+
             PanelCard(
                 icon = Icons.Rounded.List,
                 title = stringResource(R.string.config_section),
-                subtitle = "",
+                subtitle = stringResource(
+                    if (activeList == ConfigStore.ListId.PUBLIC) {
+                        R.string.config_list_active
+                    } else {
+                        R.string.config_list_inactive
+                    },
+                ),
                 expanded = entered == "config",
                 onToggle = { toggle("config") },
             ) {
-                ConfigSection()
+                ConfigSection(list = ConfigStore.ListId.PUBLIC)
+            }
+            PanelCard(
+                icon = Icons.Rounded.FactCheck,
+                title = stringResource(R.string.config_soild_section),
+                subtitle = stringResource(
+                    if (activeList == ConfigStore.ListId.SOILD) {
+                        R.string.config_list_active
+                    } else {
+                        R.string.config_list_inactive
+                    },
+                ),
+                expanded = entered == "soild",
+                onToggle = { toggle("soild") },
+            ) {
+                ConfigSection(list = ConfigStore.ListId.SOILD)
             }
         }
         if (profile.protocol == Protocol.TUIC) {
@@ -420,9 +447,11 @@ private fun TorSection(
  * The live config list behind Protocol.CONFIG: what was fetched, how fresh
  * it is, and a manual refresh. Opens with a fetch so the box is never empty
  * on first use; the connect path refetches on its own once the TTL is up.
+ * [list] is the source this panel stands for, and the one it loads on entry —
+ * opening a card is what puts its list in use.
  */
 @Composable
-private fun ConfigSection() {
+private fun ConfigSection(list: ConfigStore.ListId) {
     val configs by ConfigStore.configs.collectAsState()
     val updatedAt by ConfigStore.updatedAt.collectAsState()
     val context = LocalContext.current
@@ -439,14 +468,23 @@ private fun ConfigSection() {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(list) {
+        // A refresh left over from the other list must not block this one.
+        refreshing = false
+        runCatching { ConfigStore.selectList(context, list) }
         if (ConfigStore.configs.value.isEmpty()) refresh()
     }
 
     BoxColumn {
         if (configs.isEmpty()) {
             HelperText(
-                stringResource(if (refreshing) R.string.config_loading else R.string.config_empty),
+                stringResource(
+                    when {
+                        refreshing -> R.string.config_loading
+                        list == ConfigStore.ListId.SOILD -> R.string.config_soild_empty
+                        else -> R.string.config_empty
+                    },
+                ),
             )
         } else {
             SettingLabel(stringResource(R.string.config_count, configs.size))
@@ -517,10 +555,22 @@ private fun ConfigSection() {
 
         Spacer(Modifier.height(12.dp))
         OutlinedButton(onClick = { refresh() }, enabled = !refreshing) {
-            Text(stringResource(R.string.config_refresh))
+            Text(
+                stringResource(
+                    if (refreshing) R.string.config_loading else R.string.config_refresh,
+                ),
+            )
         }
         Spacer(Modifier.height(8.dp))
-        HelperText(stringResource(R.string.config_privacy_note))
+        HelperText(
+            stringResource(
+                if (list == ConfigStore.ListId.PUBLIC) {
+                    R.string.config_privacy_note
+                } else {
+                    R.string.config_soild_note
+                },
+            ),
+        )
     }
 }
 

@@ -78,12 +78,15 @@ object XrayConfig {
         val body = u.removePrefix("vless://")
         val main = body.substringBefore('#')
         val name = displayName(body.substringAfter('#', ""))
-        val at = main.lastIndexOf('@')
+        // The query can hold its own "@" (serviceName=@Something), so the
+        // credential separator has to be sought before the "?" — otherwise
+        // the split lands inside the query and the link parses as garbage.
+        val head = main.substringBefore('?')
+        val p = queryParams(main.substringAfter('?', ""))
+        val at = head.lastIndexOf('@')
         if (at <= 0) return null
-        val id = main.substring(0, at)
-        val rest = main.substring(at + 1)
-        val hostPort = rest.substringBefore('?')
-        val p = queryParams(rest.substringAfter('?', ""))
+        val id = head.substring(0, at)
+        val hostPort = head.substring(at + 1)
         val host = hostOf(hostPort) ?: return null
         val port = portOf(hostPort) ?: return null
         if (id.isBlank()) return null
@@ -209,12 +212,13 @@ object XrayConfig {
         val body = u.removePrefix("trojan://")
         val main = body.substringBefore('#')
         val name = displayName(body.substringAfter('#', ""))
-        val at = main.lastIndexOf('@')
+        // Same rule as vless: the query is searched for its own "@" first.
+        val head = main.substringBefore('?')
+        val p = queryParams(main.substringAfter('?', ""))
+        val at = head.lastIndexOf('@')
         if (at <= 0) return null
-        val password = decode(main.substring(0, at))
-        val rest = main.substring(at + 1)
-        val hostPort = rest.substringBefore('?')
-        val p = queryParams(rest.substringAfter('?', ""))
+        val password = decode(head.substring(0, at))
+        val hostPort = head.substring(at + 1)
         val host = hostOf(hostPort) ?: return null
         val port = portOf(hostPort) ?: return null
         if (password.isBlank()) return null
@@ -430,7 +434,9 @@ object XrayConfig {
 
     /** Fingerprint names Xray knows; an unknown one is omitted, not passed on. */
     private fun fingerprint(raw: String?, reality: Boolean): String? {
-        val fp = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        // Shares append notes to the value ("chrome#Sni-Spoofing …") that are
+        // not part of the name Xray expects.
+        val fp = raw?.substringBefore('#')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
         if (fp !in PRESET_FINGERPRINTS && !fp.startsWith("hello")) return null
         if (reality && (fp == "unsafe" || fp == "hellogolang")) return null
         return fp

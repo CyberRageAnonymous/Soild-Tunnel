@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,28 +22,48 @@ import org.json.JSONObject
 /**
  * Builds and caches the ranked config list behind Protocol.CONFIG.
  *
- * Public aggregators are pulled in source order, parsed into Xray outbounds,
- * de-duplicated, and then cut down to entries whose host at least accepts a
- * TCP connection — that prefilter is what makes "the 20 best" mean reachable
+ * Two lists back the mode and the user picks one in settings: [ListId.PUBLIC]
+ * pulls the public aggregators in source order, [ListId.SOILD] pulls a single
+ * file this app publishes. Either way the entries are parsed into Xray
+ * outbounds, de-duplicated, and cut down to hosts that at least accept a TCP
+ * connection — that prefilter is what makes "the 20 best" mean reachable
  * rather than merely listed. The survivors are interleaved across sources so
  * one giant list cannot fill every slot, and the top [MAX_CONFIGS] are kept.
  *
- * The result is cached on disk with a TTL, so a reconnect inside the window
- * costs no network round-trip; a refresh that fails entirely keeps the
- * previous list instead of dropping the user to nothing.
+ * Each list is cached on disk with its own TTL, so a reconnect inside the
+ * window costs no network round-trip; a refresh that fails entirely keeps
+ * the previous list instead of dropping the user to nothing.
  */
 object ConfigStore {
 
     private const val TAG = "config-store"
 
-    /** Aggregator lists, best first — source order decides the rank. */
+    /** The lists a user can choose between in the settings panel. */
+    enum class ListId { PUBLIC, SOILD }
+
+    /**
+     * The public list: a daily-tested set of healthy entries. Nothing else is
+     * read while it answers, so a ranking change there shows up on refresh.
+     */
     private val SOURCES = listOf(
-        // Iran-focused mixed list: vless/vmess/trojan/ss, updated constantly.
+        "https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt",
+    )
+
+    /**
+     * Only read when [SOURCES] answers with nothing — a source that is down
+     * for a day must not leave the mode with an empty list.
+     */
+    private val FALLBACK_SOURCES = listOf(
         "https://raw.githubusercontent.com/mrvcoder/V2rayCollector/main/mixed_iran.txt",
-        // Base64 subscription of vless + reality entries.
-        "https://raw.githubusercontent.com/6b3478/telegram-configs-collector2/main/protocols/vless",
-        // Long-running mixed pool (ss/trojan/vmess).
         "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt",
+    )
+
+    /**
+     * The list published by this project: one plain-text file, one share link
+     * per line. Edited on GitHub, so publishing needs no app release.
+     */
+    private val SOILD_SOURCES = listOf(
+        "https://raw.githubusercontent.com/CyberRageAnonymous/soild-configs/main/configs.txt",
     )
 
     const val MAX_CONFIGS = 20
@@ -53,9 +74,11 @@ object ConfigStore {
     private const val MAX_PER_BLOCK = 2
     private const val PREFS_NAME = "config_store"
     private const val KEY_SELECTED = "selected_uri"
+    private const val KEY_LIST = "list_id"
     private const val PREFILTER_PARALLEL = 16
     private const val CONNECT_TIMEOUT_MS = 900
     private const val CACHE_FILE = "config_cache.json"
+    private const val CACHE_SOILD_FILE = "config_cache_soild.json"
 
     /** Live list for the settings UI; the session rotates over the same entries. */
     val configs = MutableStateFlow<List<FreeConfig>>(emptyList())
@@ -63,10 +86,49 @@ object ConfigStore {
     /** When the current list was fetched (epoch ms), for the UI's freshness line. */
     val updatedAt = MutableStateFlow(0L)
 
+    /** Which of the two lists is in use; persisted so it survives a restart. */
+    val listId = MutableStateFlow(ListId.PUBLIC)
+
+    private var listLoaded = false
+
+    /** Read window into the ranked list; steps forward on every refresh. */
+    private var window = 0
+
     private val mutex = Mutex()
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** Reads the stored choice once, then hands the live value to the UI. */
+    fun listFlow(context: Context): StateFlow<ListId> {
+        loadListId(context)
+        return listId
+    }
+
+    private fun loadListId(context: Context) {
+        if (listLoaded) return
+        listLoaded = true
+        val stored = prefs(context).getString(KEY_LIST, null)
+        val id = runCatching { ListId.valueOf(stored ?: "") }.getOrNull() ?: ListId.PUBLIC
+        listId.value = id
+    }
+
+    /**
+     * Switches the mode over to [id] and loads that list's own cache, so the
+     * settings panel shows the chosen list right away instead of the one it
+     * replaced.
+     */
+    suspend fun selectList(context: Context, id: ListId): List<FreeConfig> =
+        withContext(Dispatchers.IO) {
+            loadListId(context)
+            prefs(context).edit().putString(KEY_LIST, id.name).apply()
+            listId.value = id
+            window = 0
+            val cached = loadCache(context, id)
+            val list = cached?.first ?: emptyList()
+            publish(list, cached?.second ?: 0L)
+            list
+        }
 
     /** The config the user tapped in the list, if they pinned one. */
     fun selectedUri(context: Context): String? =
@@ -79,53 +141,103 @@ object ConfigStore {
 
     /** Returns a list no older than [TTL_MS], fetching one when needed. */
     suspend fun ensureFresh(context: Context): List<FreeConfig> = withContext(Dispatchers.IO) {
-        val cached = loadCache(context)
+        loadListId(context)
+        val cached = loadCache(context, listId.value)
         if (cached != null && System.currentTimeMillis() - cached.second < TTL_MS) {
             publish(cached.first, cached.second)
             cached.first
         } else {
-            update(context, cached?.first ?: configs.value)
+            // The fallback is this list's own cache, never the other list's
+            // entries — a failed refresh must not relabel what it kept.
+            update(context, cached?.first ?: emptyList(), cached?.second ?: 0L)
         }
     }
 
     /** Forces a new fetch (settings button, or when a session burns the list). */
     suspend fun refresh(context: Context): List<FreeConfig> = withContext(Dispatchers.IO) {
-        update(context, configs.value)
+        loadListId(context)
+        val cached = loadCache(context, listId.value)
+        update(context, cached?.first ?: emptyList(), cached?.second ?: 0L, rotate = true)
     }
 
-    private suspend fun update(context: Context, fallback: List<FreeConfig>): List<FreeConfig> =
+    private suspend fun update(
+        context: Context,
+        fallback: List<FreeConfig>,
+        fallbackAt: Long,
+        rotate: Boolean = false,
+    ): List<FreeConfig> =
         mutex.withLock {
-            // Sources are pulled in parallel: they are independent raw files
-            // and a slow one must not serialize behind a fast one.
-            val groups = coroutineScope {
-                SOURCES.map { source ->
-                    async {
-                        val text = fetchText(source) ?: return@async emptyList()
-                        parseList(text)
-                    }
-                }.awaitAll().filter { it.isNotEmpty() }
+            val id = listId.value
+            val sources = if (id == ListId.PUBLIC) SOURCES else SOILD_SOURCES
+            val groups = fetchGroups(sources).ifEmpty {
+                if (id == ListId.PUBLIC) fetchGroups(FALLBACK_SOURCES) else emptyList()
             }
 
             val merged = interleave(groups).take(MERGE_CAP)
             if (merged.isEmpty()) {
                 if (fallback.isNotEmpty()) {
                     DiagnosticsLog.w(TAG, "No configs parsed — keeping ${fallback.size} cached entries.")
-                    publish(fallback, updatedAt.value)
+                    keepOrDrop(id, fallback, fallbackAt)
+                } else {
+                    keepOrDrop(id, emptyList(), 0L)
                 }
                 return@withLock configs.value
             }
 
             // Bound the probe cost: one pool of 80 at 16-wide is a few seconds
             // worst case, while probing all four thousand would take minutes.
-            val pool = merged.take(PREFILTER_POOL)
+            // A manual refresh walks on through that pool instead of handing
+            // back the same top 80 it showed a moment ago — a Refresh button
+            // that repeats itself reads as broken. The walk wraps, so the
+            // last stretch of a list still fills a whole pool rather than
+            // tapering off to whatever happens to be left.
+            val start = if (rotate) advanceWindow(merged.size) else 0
+            val ordered = if (start == 0) merged else merged.drop(start) + merged.take(start)
+            val pool = ordered.take(PREFILTER_POOL)
             val alive = prefilter(pool).ifEmpty { pool }
             val best = diverse(alive).take(MAX_CONFIGS)
             val now = System.currentTimeMillis()
-            publish(best, now)
-            saveCache(context, best, now)
-            DiagnosticsLog.i(TAG, "Config list ready: ${best.size} entries (${alive.size}/${pool.size} reachable).")
+            // The fetch runs under the lock but the user can switch lists
+            // while it is in flight; a result for the list that was chosen
+            // then must not be shown as the one chosen now.
+            keepOrDrop(id, best, now)
+            saveCache(context, id, best, now)
+            DiagnosticsLog.i(
+                TAG,
+                "${id.name} list ready: ${best.size} entries " +
+                    "(${alive.size}/${pool.size} reachable, offset $start).",
+            )
             best
         }
+
+    /** Publishes only while [id] is still the list in use; it is cached either way. */
+    private fun keepOrDrop(id: ListId, list: List<FreeConfig>, at: Long) {
+        if (listId.value == id) publish(list, at)
+    }
+
+    /** Sources are pulled in parallel: they are independent raw files. */
+    private suspend fun fetchGroups(sources: List<String>): List<List<FreeConfig>> = coroutineScope {
+        sources.map { source ->
+            async {
+                val text = fetchText(source) ?: return@async emptyList()
+                parseList(text)
+            }
+        }.awaitAll().filter { it.isNotEmpty() }
+    }
+
+    /**
+     * Steps the read window one pool further along the ranked list, wrapping
+     * back to the top — the window is where a refresh starts reading, and it
+     * must always land inside the list.
+     */
+    private fun advanceWindow(size: Int): Int {
+        if (size <= PREFILTER_POOL) {
+            window = 0
+            return 0
+        }
+        window = (window + PREFILTER_POOL) % size
+        return window
+    }
 
     // ------------------------------------------------------------- fetching
 
@@ -133,13 +245,17 @@ object ConfigStore {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 10_000
         conn.readTimeout = 20_000
+        // A refresh that re-reads the previous response from the socket cache
+        // looks exactly like a button that does nothing.
+        conn.useCaches = false
         conn.setRequestProperty("User-Agent", "SoildTunnel")
+        conn.setRequestProperty("Cache-Control", "no-cache")
         try {
             if (conn.responseCode != 200) {
                 DiagnosticsLog.w(TAG, "Fetch $url -> HTTP ${conn.responseCode}")
                 null
             } else {
-                conn.inputStream.bufferedReader().use { reader ->
+                val text = conn.inputStream.bufferedReader().use { reader ->
                     val buf = CharArray(8192)
                     val sb = StringBuilder()
                     while (sb.length < MAX_SOURCE_CHARS) {
@@ -149,6 +265,8 @@ object ConfigStore {
                     }
                     sb.toString()
                 }
+                DiagnosticsLog.i(TAG, "Fetched $url (${text.length} chars)")
+                text
             }
         } finally {
             conn.disconnect()
@@ -246,9 +364,12 @@ object ConfigStore {
             }
             if (!progressed) break
         }
-        // Same endpoint sold under several names is still the same endpoint.
+        // The same link listed under two names is one config, while links that
+        // only differ in credentials are not — so the share link minus its
+        // trailing name is the key. Keying on host:port instead would collapse
+        // a whole Cloudflare-based list to its few anycast addresses.
         val seen = HashSet<String>(out.size)
-        return out.filter { seen.add("${it.type}|${it.host}|${it.port}") }
+        return out.filter { seen.add(it.uri.substringBefore('#')) }
     }
 
     // ------------------------------------------------------------- prefilter
@@ -275,19 +396,22 @@ object ConfigStore {
         updatedAt.value = at
     }
 
-    private fun saveCache(context: Context, list: List<FreeConfig>, at: Long) {
+    private fun cacheFile(context: Context, id: ListId): File =
+        File(context.filesDir, if (id == ListId.PUBLIC) CACHE_FILE else CACHE_SOILD_FILE)
+
+    private fun saveCache(context: Context, id: ListId, list: List<FreeConfig>, at: Long) {
         runCatching {
             val json = JSONObject().apply {
                 put("at", at)
                 put("uris", JSONArray(list.map { it.uri }))
             }
-            File(context.filesDir, CACHE_FILE).writeText(json.toString())
+            cacheFile(context, id).writeText(json.toString())
         }
     }
 
-    private fun loadCache(context: Context): Pair<List<FreeConfig>, Long>? {
+    private fun loadCache(context: Context, id: ListId): Pair<List<FreeConfig>, Long>? {
         return try {
-            val file = File(context.filesDir, CACHE_FILE)
+            val file = cacheFile(context, id)
             if (!file.exists()) return null
             val json = JSONObject(file.readText())
             val at = json.optLong("at", 0L)
