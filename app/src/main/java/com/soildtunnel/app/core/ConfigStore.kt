@@ -157,17 +157,22 @@ object ConfigStore {
         return out
     }
 
-    private fun decodeBase64Blob(text: String): String? = try {
-        var t = text.replace("\n", "").replace("\r", "").replace(" ", "")
-            .replace('-', '+').replace('_', '/')
-        // A truncated subscription (the read cap above) ends mid-quantum;
-        // trimming back to a whole quantum keeps the decode valid and only
-        // corrupts the final line, which parse then drops.
-        t = t.substring(0, t.length - (t.length % 4))
-        if (t.isEmpty()) return null
-        String(android.util.Base64.decode(t, android.util.Base64.DEFAULT), Charsets.UTF_8)
-    } catch (_: Exception) {
-        null
+    private fun decodeBase64Blob(text: String): String? {
+        return try {
+            var t = text.replace("\n", "").replace("\r", "").replace(" ", "")
+                .replace('-', '+').replace('_', '/')
+            // A truncated subscription (the read cap above) ends mid-quantum;
+            // trimming back to a whole quantum keeps the decode valid and only
+            // corrupts the final line, which parse then drops.
+            t = t.substring(0, t.length - (t.length % 4))
+            if (t.isEmpty()) {
+                null
+            } else {
+                String(android.util.Base64.decode(t, android.util.Base64.DEFAULT), Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -230,13 +235,17 @@ object ConfigStore {
         }
     }
 
-    private fun loadCache(context: Context): Pair<List<FreeConfig>, Long>? = runCatching {
-        val file = File(context.filesDir, CACHE_FILE)
-        if (!file.exists()) return null
-        val json = JSONObject(file.readText())
-        val at = json.optLong("at", 0L)
-        val uris = json.optJSONArray("uris") ?: return null
-        val list = (0 until uris.length()).mapNotNull { XrayConfig.parse(uris.getString(it)) }
-        if (at == 0L || list.isEmpty()) null else list to at
-    }.getOrNull()
+    private fun loadCache(context: Context): Pair<List<FreeConfig>, Long>? {
+        return try {
+            val file = File(context.filesDir, CACHE_FILE)
+            if (!file.exists()) return null
+            val json = JSONObject(file.readText())
+            val at = json.optLong("at", 0L)
+            val uris = json.optJSONArray("uris") ?: return null
+            val list = (0 until uris.length()).mapNotNull { XrayConfig.parse(uris.getString(it)) }
+            if (at == 0L || list.isEmpty()) null else list to at
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

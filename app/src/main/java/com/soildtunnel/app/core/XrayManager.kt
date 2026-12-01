@@ -98,35 +98,37 @@ object XrayManager {
      * real upstream connection, so success means the node actually routes
      * traffic — unlike the local port, which answers even for dead nodes.
      */
-    fun probe(timeoutMs: Int = PROBE_TIMEOUT_MS): Boolean = try {
-        Socket().use { socket ->
-            socket.soTimeout = timeoutMs
-            socket.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), timeoutMs)
-            val out = socket.getOutputStream()
-            val input = socket.getInputStream()
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
-            out.flush()
-            val greet = readFully(input, 2)
-            if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) return false
-            val host = "www.gstatic.com"
-            // Exactly 6 + len bytes: an oversized backing array would ship a
-            // stray trailing byte the server reads as the next request.
-            val request = ByteBuffer.allocate(6 + host.length).apply {
-                put(0x05)
-                put(0x01)
-                put(0x00)
-                put(0x03)
-                put(host.length.toByte())
-                put(host.toByteArray(Charsets.US_ASCII))
-                putShort(443.toShort())
-            }.array()
-            out.write(request)
-            out.flush()
-            val reply = readFully(input, 4)
-            reply[0] == 0x05.toByte() && reply[1] == 0x00.toByte()
+    fun probe(timeoutMs: Int = PROBE_TIMEOUT_MS): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), timeoutMs)
+                val out = socket.getOutputStream()
+                val input = socket.getInputStream()
+                out.write(byteArrayOf(0x05, 0x01, 0x00))
+                out.flush()
+                val greet = readFully(input, 2)
+                if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) return false
+                val host = "www.gstatic.com"
+                // Exactly 6 + len bytes: an oversized backing array would ship a
+                // stray trailing byte the server reads as the next request.
+                val request = ByteBuffer.allocate(6 + host.length).apply {
+                    put(0x05)
+                    put(0x01)
+                    put(0x00)
+                    put(0x03)
+                    put(host.length.toByte())
+                    put(host.toByteArray(Charsets.US_ASCII))
+                    putShort(443.toShort())
+                }.array()
+                out.write(request)
+                out.flush()
+                val reply = readFully(input, 4)
+                reply[0] == 0x05.toByte() && reply[1] == 0x00.toByte()
+            }
+        } catch (_: Exception) {
+            false
         }
-    } catch (_: Exception) {
-        false
     }
 
     private fun readFully(input: InputStream, count: Int): ByteArray {
