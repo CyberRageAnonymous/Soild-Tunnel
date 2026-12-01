@@ -3,10 +3,10 @@ package com.soildtunnel.app.model
 
 /**
  * Transport protocol, mapped 1:1 to the desktop app's CLI flags — except
- * AUTO and HEAVY, which the app resolves to a concrete strategy before the
- * engine ever sees them.
+ * the modes the app runs itself: AUTO and HEAVY resolve to a concrete
+ * strategy, TOR and CONFIG never reach the engine at all.
  */
-enum class Protocol { AUTO, HEAVY, MASQUE, SOILD, WIREGUARD, GOOL, TOR, TUIC }
+enum class Protocol { AUTO, HEAVY, MASQUE, SOILD, WIREGUARD, GOOL, TOR, TUIC, CONFIG }
 
 /**
  * How gool runs (only used when [Protocol] is GOOL).
@@ -320,7 +320,8 @@ data class ConnectionProfile(
      * Command-line arguments passed to the `soildtunnel` engine binary.
      * Part of the engine core contract (native/engine/CORE_CONTRACT.md).
      */
-    fun toArgs(): List<String> {        val args = mutableListOf<String>()
+    fun toArgs(): List<String> {
+        val args = mutableListOf<String>()
 
         when (protocol) {
             // AUTO no longer reaches the engine: Smart Auto (core/SmartAuto.kt)
@@ -333,6 +334,9 @@ data class ConnectionProfile(
             // TOR never reaches the engine either: Tor mode runs the tor
             // daemon plus the TUN bridge, the WARP engine stays off.
             Protocol.TOR -> { /* handled app-side, see TorManager */ }
+            // CONFIG neither: public share configs are fed to Xray-core,
+            // which runs as its own daemon behind the TUN bridge.
+            Protocol.CONFIG -> { /* handled app-side, see XrayManager */ }
             Protocol.MASQUE -> args += "--masque"
             Protocol.SOILD -> {
                 if (soildHunt) {
@@ -657,6 +661,9 @@ data class ConnectionProfile(
         // Tor has to build circuits first, which takes a while on a first
         // connect, not seconds like WARP.
         if (protocol == Protocol.TOR) return 300_000L
+        // Config mode walks a list of short-lived public configs; each try
+        // is a spawn plus a quick probe, so the budget stays small.
+        if (protocol == Protocol.CONFIG) return 60_000L
         // TUIC dials one named server directly — no scan, no hunt — so the
         // budget is just the handshake plus a couple of retries.
         if (protocol == Protocol.TUIC) return 30_000L

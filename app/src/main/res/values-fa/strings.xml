@@ -106,6 +106,7 @@
     <string name="about_version">نسخه %1$s</string>
     <string name="about_license_title">متن‌باز</string>
     <string name="about_license_note">AGPL v3 — سورس کد در گیت‌هاب موجود است</string>
+    <string name="about_xray_note">حالت Config از Xray-core با مجوز MPL 2.0 استفاده می‌کند</string>
     <string name="menu_open">باز کردن منو</string>
     <string name="drawer_section_session">نشست</string>
     <string name="drawer_section_network">شبکه</string>
@@ -377,6 +378,24 @@
     <string name="err_tor_socks">تور نتوانست به‌موقع آماده شود.</string>
     <string name="err_tor_died">تور ناگهان متوقف شد.</string>
     <string name="proxy_mode_tor_note">در حالت تور در دسترس نیست — تور همیشه کل گوشی را می‌گیرد.</string>
+
+    <!-- Config mode (کانفیگ‌های عمومی از طریق Xray-core) -->
+    <string name="protocol_config">Config</string>
+    <string name="config_section">کانفیگ‌های عمومی</string>
+    <string name="config_count">%1$d کانفیگ آماده است</string>
+    <string name="config_updated">به‌روزرسانی: %1$s</string>
+    <string name="config_refresh">به‌روزرسانی فهرست</string>
+    <string name="config_loading">در حال دریافت کانفیگ‌ها…</string>
+    <string name="config_empty">هنوز کانفیگی نیست — برای دریافت، به‌روزرسانی را بزن.</string>
+    <string name="config_privacy_note">این‌ها کانفیگ‌های رایگان عمومی‌اند که غریبه‌ها نگه‌داری می‌کنند. ترافیک تو از سرورهای آن‌ها خارج می‌شود؛ پس این حالت را آخرین راه‌حل بدان، نه تونل خصوصی.</string>
+    <string name="config_starting">در حال روشن کردن حالت Config…</string>
+    <string name="config_trying">در حال امتحان کانفیگ %1$d از %2$d…</string>
+    <string name="err_config_none">الان هیچ کانفیگ کارآمدی گیر نیامد.</string>
+    <string name="err_config_failed">هیچ‌کدام از کانفیگ‌های دریافت‌شده از بررسی‌ها رد نشدند.</string>
+    <string name="err_config_start">کانفیگ بالا نیامد.</string>
+    <string name="err_config_died">اتصال کانفیگ قطع شد.</string>
+    <string name="err_chain_config">حالت Config خودش به گره‌ها وصل می‌شود و نمی‌شود زنجیره‌اش کرد.</string>
+    <string name="proxy_mode_config_note">در حالت Config در دسترس نیست — Xray خودش یک پروکسی محلی دارد.</string>
 
     <!-- TUIC mode (سرور QUIC شخصی) -->
     <string name="protocol_tuic">TUIC</string>

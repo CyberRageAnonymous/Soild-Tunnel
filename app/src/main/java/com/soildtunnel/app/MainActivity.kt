@@ -31,6 +31,7 @@ import com.soildtunnel.app.core.NetProbe
 import com.soildtunnel.app.core.TorBridges
 import com.soildtunnel.app.core.TorManager
 import com.soildtunnel.app.core.TunnelConfig
+import com.soildtunnel.app.core.XrayManager
 import com.soildtunnel.app.data.OnboardingStore
 import com.soildtunnel.app.data.ProfileStore
 import com.soildtunnel.app.data.ThemeStore
@@ -190,10 +191,13 @@ class MainActivity : ComponentActivity() {
                                 SoildTunnelController.ipInfo.first { it?.viaTunnel == true }
                             }
                             if (SoildTunnelController.ipInfo.value?.viaTunnel != true) {
-                                // Tor mode listens on its own loopback port, not the engine's.
-                                val socksPort =
-                                    if (profile?.protocol == Protocol.TOR) TorManager.socksPort
-                                    else TunnelConfig.SOCKS_PORT
+                                // Tor and Config modes listen on their own
+                                // loopback ports, not the engine's.
+                                val socksPort = when {
+                                    profile?.protocol == Protocol.TOR -> TorManager.socksPort
+                                    profile?.protocol == Protocol.CONFIG -> XrayManager.SOCKS_PORT
+                                    else -> TunnelConfig.SOCKS_PORT
+                                }
                                 val info = withContext(Dispatchers.IO) {
                                     NetProbe.fetchIpInfoViaSocksWithRetry(
                                         TunnelConfig.SOCKS_HOST,
@@ -289,9 +293,11 @@ class MainActivity : ComponentActivity() {
 
     /** Re-reads the exit IP after a live switch (new circuits need a moment). */
     private suspend fun refreshTunnelIp(profile: ConnectionProfile) {
-        val port =
-            if (profile.protocol == Protocol.TOR) TorManager.socksPort
-            else TunnelConfig.SOCKS_PORT
+        val port = when {
+            profile.protocol == Protocol.TOR -> TorManager.socksPort
+            profile.protocol == Protocol.CONFIG -> XrayManager.SOCKS_PORT
+            else -> TunnelConfig.SOCKS_PORT
+        }
         val pinned =
             if (profile.protocol == Protocol.TOR) profile.torExitCountry.trim().uppercase() else ""
         SoildTunnelController.setIpInfo(null)

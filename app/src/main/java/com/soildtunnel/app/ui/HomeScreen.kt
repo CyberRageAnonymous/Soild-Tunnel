@@ -84,6 +84,7 @@ import com.soildtunnel.app.core.TorManager
 import com.soildtunnel.app.core.TunnelConfig
 import com.soildtunnel.app.core.UpdateChecker
 import com.soildtunnel.app.core.UpdateInstaller
+import com.soildtunnel.app.core.XrayManager
 import com.soildtunnel.app.model.ConnectionProfile
 import com.soildtunnel.app.model.ConnectionState
 import com.soildtunnel.app.model.GoolMode
@@ -500,8 +501,11 @@ fun HomeScreen(
                     ipInfo = ipInfo,
                     ipLoading = ipLoading,
                     error = state is ConnectionState.Error,
-                    socksPort = if (isTorPath(profile)) TorManager.socksPort
-                    else TunnelConfig.SOCKS_PORT,
+                    socksPort = when {
+                        isTorPath(profile) -> TorManager.socksPort
+                        profile.protocol == Protocol.CONFIG -> XrayManager.SOCKS_PORT
+                        else -> TunnelConfig.SOCKS_PORT
+                    },
                 )
 
                 Spacer(Modifier.height(20.dp))

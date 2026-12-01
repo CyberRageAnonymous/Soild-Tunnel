@@ -24,7 +24,7 @@ enum class Scene(val id: String) {
             fragment = false,
             ech = false,
             protocol = if (p.protocol == Protocol.TOR || p.protocol == Protocol.TUIC ||
-                p.protocol == Protocol.HEAVY
+                p.protocol == Protocol.HEAVY || p.protocol == Protocol.CONFIG
             ) p.protocol else Protocol.AUTO,
         )
     },

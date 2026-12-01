@@ -33,6 +33,7 @@ import com.soildtunnel.app.R
 import com.soildtunnel.app.core.LeakLab
 import com.soildtunnel.app.core.TunnelConfig
 import com.soildtunnel.app.core.TorManager
+import com.soildtunnel.app.core.XrayManager
 import com.soildtunnel.app.model.ConnectionProfile
 import com.soildtunnel.app.model.ConnectionState
 import com.soildtunnel.app.model.isConnected
@@ -114,10 +115,10 @@ fun LeakLabPanel(
                     running = true
                     scope.launch {
                         try {
-                            val socks = if (profile.protocol == com.soildtunnel.app.model.Protocol.TOR) {
-                                TorManager.socksPort
-                            } else {
-                                TunnelConfig.SOCKS_PORT
+                            val socks = when (profile.protocol) {
+                                com.soildtunnel.app.model.Protocol.TOR -> TorManager.socksPort
+                                com.soildtunnel.app.model.Protocol.CONFIG -> XrayManager.SOCKS_PORT
+                                else -> TunnelConfig.SOCKS_PORT
                             }
                             results = LeakLab.run(profile, socks)
                         } catch (e: CancellationException) {

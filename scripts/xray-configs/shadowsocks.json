@@ -1,0 +1,1 @@
+{"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":1820,"protocol":"socks","settings":{"auth":"noauth","udp":true}}],"outbounds":[{"protocol":"shadowsocks","settings":{"servers":[{"address":"192.0.2.55","port":8388,"method":"aes-256-gcm","password":"hunter2","level":0}]}}]}

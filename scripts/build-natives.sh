@@ -12,10 +12,12 @@
 #                    native pthread the bridge creates itself.
 #   libsoildtunnel-core.so <- the SoildTunnel engine, cross-compiled from Rust
 #                    with cargo-ndk.
+#   libxray.so         <- Xray-core, cross-compiled from the pinned sources
+#                    scripts/fetch-natives.sh cloned (Config mode).
 #
-# Usage:  build-natives.sh [hev|soildtunnel|all]   (default: all)
+# Usage:  build-natives.sh [hev|soildtunnel|xray|all]   (default: all)
 #
-# Requires: ANDROID_NDK_HOME, rustup android targets, cargo-ndk.
+# Requires: ANDROID_NDK_HOME, rustup android targets, cargo-ndk, go (for xray).
 # Run scripts/fetch-natives.sh first.
 set -euo pipefail
 
@@ -310,11 +312,73 @@ build_soildtunnel() {
   build_soildtunnel_abi "armeabi-v7a" "armv7-linux-androideabi"
 }
 
+# ---------------------------------------------------------------------------
+# 3) Xray-core  (Config mode)
+# ---------------------------------------------------------------------------
+# Same recipe upstream uses for its own android builds: CGO on, NDK clang,
+# PIE with packed dynamic relocs. Android needs PIE, which is why the release's
+# linux/arm binary cannot simply be dropped in here.
+build_xray() {
+  local xray_src="${NATIVE_DIR}/xray-core"
+  if [ ! -f "${xray_src}/go.mod" ]; then
+    echo "ERROR: Xray-core sources missing at ${xray_src} — run scripts/fetch-natives.sh first." >&2
+    exit 1
+  fi
+  if ! command -v go >/dev/null 2>&1; then
+    echo "ERROR: go not found on PATH (needed to build Xray-core)." >&2
+    exit 1
+  fi
+
+  echo "==> [xray] resolving Go modules"
+  ( cd "${xray_src}" && go mod download )
+
+  local abi goarch goarm cc out hdr
+  for abi in "${ABIS[@]}"; do
+    case "${abi}" in
+      arm64-v8a)   goarch="arm64"; goarm="";  cc="$(clang_for_abi arm64-v8a)" ;;
+      armeabi-v7a) goarch="arm";   goarm="7";  cc="$(clang_for_abi armeabi-v7a)" ;;
+      *) echo "ERROR: [${abi}] not a supported xray ABI" >&2; exit 1 ;;
+    esac
+    if [ -z "${cc}" ] || [ ! -x "${cc}" ]; then
+      echo "ERROR: [${abi}] NDK clang not found." >&2
+      exit 1
+    fi
+
+    local -a xenv=(GOOS=android "GOARCH=${goarch}" CGO_ENABLED=1 "CC=${cc}")
+    if [ -n "${goarm}" ]; then xenv+=("GOARM=${goarm}"); fi
+
+    echo "==> [xray] building for ${abi} (android/${goarch})"
+    mkdir -p "${JNI_DIR}/${abi}"
+    out="${JNI_DIR}/${abi}/libxray.so"
+    ( cd "${xray_src}" && env "${xenv[@]}" go build -trimpath -buildvcs=false \
+        -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" \
+        -o "${out}" ./main )
+
+    if [ ! -s "${out}" ]; then
+      echo "ERROR: [${abi}] xray produced no binary at ${out}" >&2
+      exit 1
+    fi
+    hdr="$("${NDK_TOOLCHAIN}/llvm-readelf" -h "${out}")"
+    echo "${hdr}" | grep -q "Type:.*DYN" || {
+      echo "ERROR: [${abi}] libxray.so is not a PIE — Android cannot exec it." >&2
+      exit 1
+    }
+    case "${abi}" in
+      arm64-v8a)   echo "${hdr}" | grep -q "Machine:.*AArch64" || {
+                     echo "ERROR: [arm64-v8a] libxray.so is not arm64" >&2; exit 1; } ;;
+      armeabi-v7a) echo "${hdr}" | grep -q "Machine:.*ARM" || {
+                     echo "ERROR: [armeabi-v7a] libxray.so is not arm32" >&2; exit 1; } ;;
+    esac
+    echo "    [${abi}] libxray.so verified: PIE, $(wc -c < "${out}" | tr -d ' ') bytes"
+  done
+}
+
 case "${TARGET}" in
   hev)    build_hev ;;
   soildtunnel) build_soildtunnel ;;
-  all)    build_hev; build_soildtunnel ;;
-  *) echo "Usage: build-natives.sh [hev|soildtunnel|all]" >&2; exit 2 ;;
+  xray)   build_xray ;;
+  all)    build_hev; build_soildtunnel; build_xray ;;
+  *) echo "Usage: build-natives.sh [hev|soildtunnel|xray|all]" >&2; exit 2 ;;
 esac
 
 echo "==> Done (${TARGET}). Installed libs:"

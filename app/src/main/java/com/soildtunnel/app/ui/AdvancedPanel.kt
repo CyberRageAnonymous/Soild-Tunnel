@@ -8,14 +8,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -34,9 +38,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,8 +52,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.soildtunnel.app.R
+import com.soildtunnel.app.core.ConfigStore
 import com.soildtunnel.app.core.ShareBridge
 import com.soildtunnel.app.model.ConnectionProfile
 import com.soildtunnel.app.model.ChainMode
@@ -69,6 +78,9 @@ import com.soildtunnel.app.ui.components.LtrOutlinedTextField
 import com.soildtunnel.app.ui.components.SegmentedSelector
 import com.soildtunnel.app.ui.components.PanelCard
 import com.soildtunnel.app.model.DnsMode
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.launch
 
 /**
  * Advanced settings as a hub of boxes: tapping a box enters it, tapping
@@ -115,6 +127,17 @@ fun AdvancedPanel(
                 TorSection(profile = profile, onProfileChange = onProfileChange, enabled = enabled)
             }
         }
+        if (profile.protocol == Protocol.CONFIG) {
+            PanelCard(
+                icon = Icons.Rounded.List,
+                title = stringResource(R.string.config_section),
+                subtitle = "",
+                expanded = entered == "config",
+                onToggle = { toggle("config") },
+            ) {
+                ConfigSection()
+            }
+        }
         if (profile.protocol == Protocol.TUIC) {
             PanelCard(
                 icon = Icons.Rounded.Speed,
@@ -126,7 +149,7 @@ fun AdvancedPanel(
                 TuicSection(profile = profile, onProfileChange = onProfileChange, enabled = enabled)
             }
         }
-        if (profile.protocol != Protocol.TOR && profile.protocol != Protocol.TUIC) {
+        if (!isEngineless(profile.protocol) && profile.protocol != Protocol.TUIC) {
             PanelCard(
                 icon = Icons.Rounded.Bolt,
                 title = stringResource(R.string.section_transport),
@@ -146,7 +169,7 @@ fun AdvancedPanel(
         ) {
             ChainSection(profile = profile, onProfileChange = onProfileChange, enabled = enabled)
         }
-        if (profile.protocol != Protocol.TOR) {
+        if (!isEngineless(profile.protocol)) {
             PanelCard(
                 icon = Icons.Rounded.Wifi,
                 title = stringResource(R.string.section_network),
@@ -166,7 +189,7 @@ fun AdvancedPanel(
         ) {
             RoutesSection(profile = profile, onProfileChange = onProfileChange, enabled = enabled)
         }
-        if (profile.protocol != Protocol.TOR) {
+        if (!isEngineless(profile.protocol)) {
             PanelCard(
                 icon = Icons.Rounded.Send,
                 title = stringResource(R.string.section_upstream),
@@ -177,7 +200,7 @@ fun AdvancedPanel(
                 UpstreamSection(profile = profile, onProfileChange = onProfileChange, enabled = enabled)
             }
         }
-        if (profile.protocol != Protocol.TOR && profile.protocol != Protocol.TUIC) {
+        if (!isEngineless(profile.protocol) && profile.protocol != Protocol.TUIC) {
             PanelCard(
                 icon = Icons.Rounded.Check,
                 title = stringResource(R.string.section_zerotrust),
@@ -221,7 +244,7 @@ fun AdvancedPanel(
         ) {
             StealthSection(profile = profile, onProfileChange = onProfileChange, enabled = enabled)
         }
-        if (profile.protocol != Protocol.TOR) {
+        if (!isEngineless(profile.protocol)) {
             PanelCard(
                 icon = Icons.Rounded.Settings,
                 title = stringResource(R.string.section_engine_tuning),
@@ -332,7 +355,7 @@ private fun CoreSection(
                 Spacer(Modifier.height(16.dp))
             }
 
-        if (profile.protocol != Protocol.TOR && profile.protocol != Protocol.TUIC) {
+        if (!isEngineless(profile.protocol) && profile.protocol != Protocol.TUIC) {
             SettingLabel(stringResource(R.string.scan_mode))
             DropdownSelector(
                 options = ScanMode.entries,
@@ -389,6 +412,93 @@ private fun TorSection(
 
         Spacer(Modifier.height(8.dp))
         HelperText(stringResource(R.string.tor_note))
+    }
+}
+
+/**
+ * The live config list behind Protocol.CONFIG: what was fetched, how fresh
+ * it is, and a manual refresh. Opens with a fetch so the box is never empty
+ * on first use; the connect path refetches on its own once the TTL is up.
+ */
+@Composable
+private fun ConfigSection() {
+    val configs by ConfigStore.configs.collectAsState()
+    val updatedAt by ConfigStore.updatedAt.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch {
+            runCatching { ConfigStore.refresh(context) }
+            refreshing = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (ConfigStore.configs.value.isEmpty()) refresh()
+    }
+
+    BoxColumn {
+        if (configs.isEmpty()) {
+            HelperText(
+                stringResource(if (refreshing) R.string.config_loading else R.string.config_empty),
+            )
+        } else {
+            SettingLabel(stringResource(R.string.config_count, configs.size))
+            if (updatedAt > 0) {
+                HelperText(
+                    stringResource(
+                        R.string.config_updated,
+                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                            .format(Date(updatedAt)),
+                    ),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 340.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                configs.forEachIndexed { index, cfg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${index + 1}. ${cfg.name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${cfg.type.uppercase()} · ${cfg.host}:${cfg.port}",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = { refresh() }, enabled = !refreshing) {
+            Text(stringResource(R.string.config_refresh))
+        }
+        Spacer(Modifier.height(8.dp))
+        HelperText(stringResource(R.string.config_privacy_note))
     }
 }
 
@@ -622,7 +732,7 @@ private fun NetworkSection(
         HelperText(stringResource(R.string.mtu_desc))
         Spacer(Modifier.height(8.dp))
 
-        if (profile.protocol != Protocol.TOR) {
+        if (!isEngineless(profile.protocol)) {
             SettingLabel(stringResource(R.string.dns_label))
             SegmentedSelector(
                 options = DnsMode.entries,
@@ -876,11 +986,14 @@ private fun RoutingSection(
         ToggleRow(
             title = stringResource(R.string.proxy_mode_title),
             description = stringResource(
-                if (profile.protocol == Protocol.TOR) R.string.proxy_mode_tor_note
-                else R.string.proxy_mode_desc,
+                when {
+                    profile.protocol == Protocol.TOR -> R.string.proxy_mode_tor_note
+                    profile.protocol == Protocol.CONFIG -> R.string.proxy_mode_config_note
+                    else -> R.string.proxy_mode_desc
+                },
             ),
-            checked = profile.proxyMode && profile.protocol != Protocol.TOR,
-            enabled = enabled && profile.protocol != Protocol.TOR,
+            checked = profile.proxyMode && !isEngineless(profile.protocol),
+            enabled = enabled && !isEngineless(profile.protocol),
             onChange = { onProfileChange(profile.copy(proxyMode = it)) },
         )
         AnimatedVisibility(visible = profile.proxyMode) {
@@ -1128,8 +1241,9 @@ private fun ChainSection(
     enabled: Boolean,
 ) {
     // Tor is an endpoint in its own right; stacking it inside a chain would
-    // just make one of the two hops pointless.
-    val usable = enabled && profile.protocol != Protocol.TOR
+    // just make one of the two hops pointless. Config mode dials its own
+    // public nodes for the same reason.
+    val usable = enabled && !isEngineless(profile.protocol)
     BoxColumn {
         SettingLabel(stringResource(R.string.chain_label))
         DropdownSelector(
@@ -1318,6 +1432,14 @@ private fun ToggleRow(
     }
 }
 
+/**
+ * Protocols that never reach the WARP engine: their daemon runs behind the
+ * TUN instead, so every engine-only knob (scan, transport, tuning, chains)
+ * is hidden while one of them is selected — same treatment Tor already gets.
+ */
+private fun isEngineless(protocol: Protocol): Boolean =
+    protocol == Protocol.TOR || protocol == Protocol.CONFIG
+
 @Composable
 private fun protocolLabel(protocol: Protocol): String = when (protocol) {
     Protocol.AUTO -> stringResource(R.string.protocol_auto)
@@ -1328,6 +1450,7 @@ private fun protocolLabel(protocol: Protocol): String = when (protocol) {
     Protocol.GOOL -> stringResource(R.string.protocol_gool)
     Protocol.TOR -> stringResource(R.string.protocol_tor)
     Protocol.TUIC -> stringResource(R.string.protocol_tuic)
+    Protocol.CONFIG -> stringResource(R.string.protocol_config)
 }
 
 @Composable

@@ -106,6 +106,7 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_license_title">Open Source</string>
     <string name="about_license_note">AGPL v3 — source code available on GitHub</string>
+    <string name="about_xray_note">Config mode runs Xray-core, released under MPL 2.0</string>
     <string name="menu_open">Open menu</string>
     <string name="drawer_section_session">Session</string>
     <string name="drawer_section_network">Network</string>
@@ -382,6 +383,24 @@
     <string name="err_tor_socks">Tor did not open its local port in time.</string>
     <string name="err_tor_died">Tor stopped unexpectedly.</string>
     <string name="proxy_mode_tor_note">Not available in Tor mode — Tor always drives the whole device.</string>
+
+    <!-- Config mode (public share configs through Xray-core) -->
+    <string name="protocol_config">Config</string>
+    <string name="config_section">Public configs</string>
+    <string name="config_count">%1$d configs ready</string>
+    <string name="config_updated">Updated %1$s</string>
+    <string name="config_refresh">Refresh list</string>
+    <string name="config_loading">Fetching configs…</string>
+    <string name="config_empty">No configs yet — tap refresh to fetch some.</string>
+    <string name="config_privacy_note">These are free public configs run by strangers. Your traffic exits on their servers, so treat this mode as a last resort, not a private tunnel.</string>
+    <string name="config_starting">Starting config mode…</string>
+    <string name="config_trying">Trying config %1$d of %2$d…</string>
+    <string name="err_config_none">No working configs could be fetched right now.</string>
+    <string name="err_config_failed">None of the fetched configs passed the checks.</string>
+    <string name="err_config_start">Config did not start.</string>
+    <string name="err_config_died">The config connection stopped.</string>
+    <string name="err_chain_config">Config mode dials its own nodes, so it cannot be chained.</string>
+    <string name="proxy_mode_config_note">Not available in Config mode — Xray already provides a local proxy.</string>
 
     <!-- TUIC mode (bring-your-own QUIC server) -->
     <string name="protocol_tuic">TUIC</string>

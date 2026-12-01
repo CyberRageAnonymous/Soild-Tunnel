@@ -72,6 +72,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Go comes from the pinned Xray checkout, so the toolchain always
+      # satisfies the go directive that specific tag declares.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: .native/xray-core/go.mod
+          cache-dependency-path: .native/xray-core/go.sum
+
       - name: Build tunnel core (hev)
         run: bash scripts/build-natives.sh hev
 
@@ -82,6 +90,15 @@ jobs:
         run: bash scripts/build-natives.sh soildtunnel
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Config mode's child process. Both ABIs are compiled here because
+      # upstream ships no runnable 32-bit Android binary.
+      - name: Build Xray (Config mode)
+        run: bash scripts/build-natives.sh xray
+
+      # The app writes these files itself; the pinned Xray has to accept them.
+      - name: Check Xray config format
+        run: bash scripts/check-xray-config.sh
 
       # The maintainer never compiles locally, so CI is where the engine's
       # unit tests run — same vendored sources the APK is built from.
@@ -415,7 +432,8 @@ jobs:
             || echo "WARNING: could not push the pinned CI signer fingerprint."
 
       # Do not publish an APK that can only run proxy mode. Full VPN mode needs
-      # both native cores for every ABI contained in that APK.
+      # both native cores for every ABI in that APK, and Config mode needs the
+      # Xray child process beside them.
       - name: Verify native libraries inside APKs
         run: |
           set -euo pipefail
@@ -431,6 +449,8 @@ jobs:
                 || { echo "ERROR: $apk lacks hev for $abi"; exit 1; }
               printf '%s\n' "$entries" | grep -qx "lib/${abi}/libsoildtunnel-jni.so" \
                 || { echo "ERROR: $apk lacks the soildtunnel JNI bridge for $abi"; exit 1; }
+              printf '%s\n' "$entries" | grep -qx "lib/${abi}/libxray.so" \
+                || { echo "ERROR: $apk lacks xray for $abi (Config mode would be dead)"; exit 1; }
             done
             echo "Verified native cores in $apk (${abis[*]})"
           done

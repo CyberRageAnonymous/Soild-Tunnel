@@ -44,8 +44,10 @@ import com.soildtunnel.app.core.ShareBridge
 import com.soildtunnel.app.core.SmartAuto
 import com.soildtunnel.app.core.StrategyMemo
 import com.soildtunnel.app.core.SocksTunBridge
+import com.soildtunnel.app.core.ConfigStore
 import com.soildtunnel.app.core.TorManager
 import com.soildtunnel.app.core.TunnelConfig
+import com.soildtunnel.app.core.XrayManager
 import com.soildtunnel.app.model.ChainMode
 import com.soildtunnel.app.model.ConnectionProfile
 import com.soildtunnel.app.model.ConnectionState
@@ -107,6 +109,12 @@ class SoildTunnelVpnService : VpnService() {
 
     /** Consecutive failed watchdog probes ( stability watchdog). */
     private var probeFailures = 0
+
+    /** Where the next config attempt resumes after a rotation. */
+    private var configCursor = 0
+
+    /** Consecutive config-list passes that found nothing healthy. */
+    private var configRotations = 0
 
     /** Network switch watcher (Wi-Fi <-> mobile) for fast reconnect. */
     private var netCallback: ConnectivityManager.NetworkCallback? = null
@@ -250,6 +258,13 @@ class SoildTunnelVpnService : VpnService() {
         // ladder): it only returns via exception or cancellation.
         if (profile.protocol == Protocol.TOR) {
             connectTor(profile)
+            return
+        }
+
+        // Config mode is its own daemon path too: Xray-core behind the TUN
+        // bridge, rotating through the fetched share configs.
+        if (profile.protocol == Protocol.CONFIG) {
+            connectConfig(profile)
             return
         }
 
@@ -480,6 +495,175 @@ class SoildTunnelVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    /**
+     * Config mode: no WARP engine at all. The fetched share configs are fed
+     * to Xray-core (spawned exactly like the tor daemon), and the TUN bridge
+     * points at Xray's loopback SOCKS port. Public entries die within
+     * minutes, so the first session walks the ranked list until one passes
+     * the full self-test; after that the supervisor keeps rotating on
+     * failure instead of restarting a node that is already gone.
+     */
+    private suspend fun connectConfig(profile: ConnectionProfile) {
+        SoildTunnelController.setState(ConnectionState.Launching)
+        updateNotification(getString(R.string.config_starting))
+        DiagnosticsLog.i(TAG, "Config: loading public configs…")
+        lockdownTunActive = false
+        cleanupNativeOnly()
+
+        if (ConfigStore.ensureFresh(this).isEmpty()) {
+            throw IllegalStateException(getString(R.string.err_config_none))
+        }
+        if (!tryConfigs()) {
+            if (profile.killSwitch || profile.strictKillSwitch) {
+                enterLockdown(profile)
+                return
+            }
+            throw IllegalStateException(getString(R.string.err_config_failed))
+        }
+        configRotations = 0
+        if (!currentScopeActive()) return
+
+        establishTun(profile)
+        startTun2Socks(profile)
+
+        EngineMeta.setProtocol(Protocol.CONFIG.name)
+        SoildTunnelController.setState(ConnectionState.Connected("$SOCKS_HOST:${XrayManager.SOCKS_PORT}"))
+        updateNotification(getString(R.string.state_connected))
+        DiagnosticsLog.i(TAG, "All checks passed — tunnel is ready.")
+        UsageStore.startSession()
+        registerNetworkWatch()
+        startExtras(profile)
+
+        superviseConfig(profile)
+    }
+
+    /**
+     * Walks the ranked list from the cursor until one both starts (Xray
+     * rejects a bad config by exiting, which fails the local port wait) and
+     * passes the fast end-to-end probe plus the full self-test. Burning the
+     * whole list pulls a fresh batch once — these configs are gone in
+     * minutes, so the list the session started with is rarely the list that
+     * still works.
+     */
+    private suspend fun tryConfigs(): Boolean {
+        var list = ConfigStore.ensureFresh(this)
+        if (list.isEmpty()) list = ConfigStore.refresh(this)
+        var attempts = 0
+        val limit = (list.size * 2).coerceAtLeast(20)
+        while (attempts < limit && list.isNotEmpty()) {
+            if (!currentScopeActive()) return false
+            if (configCursor >= list.size) {
+                configCursor = 0
+                val fresh = ConfigStore.refresh(this)
+                if (fresh.isEmpty()) return false
+                list = fresh
+            }
+            val cfg = list[configCursor]
+            configCursor++
+            attempts++
+            updateNotification(
+                getString(R.string.config_trying, minOf(configCursor, list.size), list.size),
+            )
+            DiagnosticsLog.i(
+                TAG,
+                "Config ${configCursor}/${list.size}: ${cfg.type} ${cfg.host}:${cfg.port}",
+            )
+            try {
+                XrayManager.start(this, cfg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DiagnosticsLog.w(TAG, "Config did not start — ${e.message}")
+                continue
+            }
+            // The local port answers even for a dead node; only the CONNECT
+            // probe proves the node still opens real upstream connections.
+            if (!XrayManager.probe()) {
+                XrayManager.stop()
+                DiagnosticsLog.w(TAG, "Config probe failed — moving on.")
+                continue
+            }
+            val healthy = runCatching { Diagnostics.run(port = XrayManager.SOCKS_PORT) }
+                .getOrDefault(false)
+            if (healthy) return true
+            XrayManager.stop()
+            DiagnosticsLog.w(TAG, "Config self-test failed — moving on.")
+        }
+        return false
+    }
+
+    /**
+     * Config supervisor: same watchdog shape as the tor one, except a dead
+     * tunnel rotates to the next config instead of restarting the same one —
+     * public nodes die constantly while the daemon itself is fine. Several
+     * list passes in a row with nothing healthy end the session (or engage
+     * the kill switch), exactly like the other paths.
+     */
+    private suspend fun superviseConfig(profile: ConnectionProfile) {
+        var attempt = 0
+        while (currentScopeActive()) {
+            if (XrayManager.isAlive()) {
+                attempt = 0
+                XrayManager.awaitExit(WATCHDOG_INTERVAL_MS)
+                if (!currentScopeActive()) return
+                if (XrayManager.isAlive()) {
+                    if (probeTunnelCycle(XrayManager.SOCKS_PORT)) {
+                        probeFailures = 0
+                    } else if (++probeFailures >= WATCHDOG_FAIL_CYCLES) {
+                        DiagnosticsLog.w(
+                            TAG,
+                            "Watchdog: config tunnel dead across $WATCHDOG_FAIL_CYCLES consecutive checks — rotating.",
+                        )
+                        probeFailures = 0
+                        if (rotateConfig()) {
+                            configRotations = 0
+                        } else if (++configRotations >= CONFIG_ROTATION_GIVE_UP) {
+                            if (profile.killSwitch || profile.strictKillSwitch) {
+                                enterLockdown(profile)
+                                return
+                            }
+                            throw IllegalStateException(getString(R.string.err_config_died))
+                        }
+                    }
+                }
+                continue
+            }
+
+            if (attempt >= maxRetries(profile)) {
+                if (profile.killSwitch || profile.strictKillSwitch) {
+                    enterLockdown(profile)
+                    return
+                }
+                throw IllegalStateException(getString(R.string.err_config_died))
+            }
+            val backoff = BACKOFF[attempt.coerceAtMost(BACKOFF.size - 1)]
+            attempt++
+            SoildTunnelController.setState(ConnectionState.Reconnecting(attempt, maxRetries(profile)))
+            updateNotification(getString(R.string.state_reconnecting))
+            delay(backoff)
+            if (rotateConfig()) {
+                attempt = 0
+                configRotations = 0
+            } else if (++configRotations >= CONFIG_ROTATION_GIVE_UP) {
+                if (profile.killSwitch || profile.strictKillSwitch) {
+                    enterLockdown(profile)
+                    return
+                }
+                throw IllegalStateException(getString(R.string.err_config_died))
+            }
+        }
+    }
+
+    /** Starts the next healthy config and reports whether one was found. */
+    private suspend fun rotateConfig(): Boolean {
+        XrayManager.stop()
+        if (!tryConfigs()) return false
+        SoildTunnelController.setState(ConnectionState.Connected("$SOCKS_HOST:${XrayManager.SOCKS_PORT}"))
+        updateNotification(getString(R.string.state_connected))
+        DiagnosticsLog.i(TAG, "Rotated onto a fresh config.")
+        return true
     }
 
     /**
@@ -1058,6 +1242,11 @@ class SoildTunnelVpnService : VpnService() {
         if (requested.protocol == Protocol.TOR) {
             throw IllegalStateException(getString(R.string.err_chain_tor_over_tor))
         }
+        // Config mode dials public nodes straight from its own daemon; a
+        // chain would fight it the same way it fights tor-over-tor.
+        if (requested.protocol == Protocol.CONFIG) {
+            throw IllegalStateException(getString(R.string.err_chain_config))
+        }
 
         if (chain == ChainMode.TOR_OVER_WARP) {
             // A bridge would dial the network itself and quietly skip the
@@ -1132,9 +1321,13 @@ class SoildTunnelVpnService : VpnService() {
     private fun startExtras(profile: ConnectionProfile) {
         stopExtras()
         if (profile.decoyTraffic) {
-            // Tor mode has no engine on 1819, so its noise has to ride the
-            // port tor actually listens on.
-            val socks = if (profile.protocol == Protocol.TOR) TorManager.socksPort else SOCKS_PORT
+            // Tor and Config modes have no engine on 1819, so their noise
+            // has to ride the port their own daemon actually listens on.
+            val socks = when (profile.protocol) {
+                Protocol.TOR -> TorManager.socksPort
+                Protocol.CONFIG -> XrayManager.SOCKS_PORT
+                else -> SOCKS_PORT
+            }
             extrasJob = scope.launch(Dispatchers.IO) { runCatching { DecoyTraffic.run(socks) } }
             DiagnosticsLog.i(TAG, "Decoy traffic on.")
         }
@@ -1266,6 +1459,11 @@ class SoildTunnelVpnService : VpnService() {
         // The bridge answers DNS through tor's own resolver instead.
         // Tor-over-WARP puts tor behind the TUN, so it needs the same bridge.
         val torMode = profile.protocol == Protocol.TOR || profile.chainMode == ChainMode.TOR_OVER_WARP
+        // Config mode sits on Xray's own fixed loopback port, not the
+        // engine's 1819 — the port stays put across config rotations, so
+        // the bridge never needs re-pointing.
+        val configMode = profile.protocol == Protocol.CONFIG
+        val targetPort = if (configMode) XrayManager.SOCKS_PORT else socksPort
         if (torMode || profile.blockedApps.isNotEmpty() || profile.netPolicy) {
             // PER-APP BLOCKING : hev-socks5-tunnel cannot filter per
             // UID, so a userspace filter bridge (merged into SoildTunnel's
@@ -1274,7 +1472,7 @@ class SoildTunnelVpnService : VpnService() {
             // ONLY when blocking is configured; the battle-tested hev path
             // below stays the default for everyone else.
             val pfd = tun ?: throw IllegalStateException("TUN descriptor is null")
-            val bridgePort = if (torMode) TorManager.socksPort else socksPort
+            val bridgePort = if (torMode) TorManager.socksPort else targetPort
             val bridge = SocksTunBridge(
                 vpnService = this,
                 tunDescriptor = pfd,
@@ -1301,7 +1499,7 @@ class SoildTunnelVpnService : VpnService() {
             tunSocksPort = bridgePort
             return
         }
-        val config = writeHevConfig(profile.mtu.coerceIn(576, 9000), socksPort)
+        val config = writeHevConfig(profile.mtu.coerceIn(576, 9000), targetPort)
         // Use the LIVE fd of the ParcelFileDescriptor (do NOT detach): hev uses it
         // while running and we close the pfd ourselves on teardown. The fd is only
         // valid inside THIS process, which is exactly why hev must run in-process.
@@ -1309,7 +1507,7 @@ class SoildTunnelVpnService : VpnService() {
         DiagnosticsLog.i(TAG, "Starting hev-socks5-tunnel in-process (fd=$fd)")
         HevTunnel.start(config.absolutePath, fd)
         tunnelStarted = true
-        tunSocksPort = socksPort
+        tunSocksPort = targetPort
     }
 
     /**
@@ -1467,13 +1665,14 @@ class SoildTunnelVpnService : VpnService() {
         }
     }
 
-    /** Stops sharing, the forwarder and the engine but deliberately KEEPS [tun]. */
+    /** Stops sharing, the forwarder, tor and the engine but deliberately KEEPS [tun]. */
     private fun cleanupForwardingOnly() {
         try {
             ShareBridge.stop()
         } catch (_: Throwable) {
         }
         runCatching { TorManager.stop() }
+        runCatching { XrayManager.stop() }
         tunBridge?.let { runCatching { it.stop() } }
         tunBridge = null
         if (tunnelStarted) {
@@ -1519,6 +1718,7 @@ class SoildTunnelVpnService : VpnService() {
         // A chain's tor outlives a single engine attempt on purpose: the next
         // attempt reuses it instead of paying for another bootstrap.
         if (!chainTorUp) runCatching { TorManager.stop() }
+        runCatching { XrayManager.stop() }
         tunBridge?.let { runCatching { it.stop() } }
         tunBridge = null
         if (tunnelStarted) {
@@ -1631,6 +1831,9 @@ class SoildTunnelVpnService : VpnService() {
          * genuinely dead session is restarted.
          */
         private const val WATCHDOG_FAIL_CYCLES = 3
+
+        /** Config-list passes with no healthy entry before the session gives up. */
+        private const val CONFIG_ROTATION_GIVE_UP = 3
 
         /** Passing checks (~1 min) that must hold before the migrate ladder resets. */
         private const val WATCHDOG_HEALTHY_CHECKS = 3

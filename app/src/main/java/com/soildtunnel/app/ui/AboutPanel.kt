@@ -38,6 +38,7 @@ private const val URL_PROJECT_GITHUB = "https://github.com/CyberRageAnonymous/So
 private const val URL_TELEGRAM = "https://t.me/cyberrageofficial"
 private const val URL_WEBSITE = "https://soildtunnelvpn.netlify.app"
 private const val URL_X = "https://x.com/CyberRageAnon"
+private const val URL_XRAY = "https://github.com/XTLS/Xray-core"
 
 
 
@@ -95,6 +96,12 @@ fun AboutPanel(modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                text = stringResource(R.string.about_xray_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LinkVectorRow(Icons.Rounded.Public, "github.com/XTLS/Xray-core", URL_XRAY)
         }
     }
 }

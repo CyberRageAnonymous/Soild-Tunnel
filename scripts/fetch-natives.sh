@@ -7,6 +7,8 @@
 #   3. the tor daemon      -> libtor.so unpacked from the official tor-android
 #                            AAR on Maven Central (the one prebuilt core here;
 #                            cross-compiling tor for Android is not our job)
+#   4. Xray-core           -> cloned at a pinned tag; build-natives.sh turns it
+#                            into libxray.so for both ABIs (Config mode)
 #
 # Items 1 and 2 are compiled later by scripts/build-natives.sh.
 #
@@ -23,6 +25,11 @@ mkdir -p "${NATIVE_DIR}"
 HEV_REPO="heiher/hev-socks5-tunnel"
 HEV_REF="${HEV_REF:-}"            # empty => default branch
 HEV_DIR="${NATIVE_DIR}/hev-socks5-tunnel"
+
+# The Xray-core version Config mode ships; bump this on purpose, never by
+# accident — the config shapes the app writes are checked against it in CI.
+XRAY_REF="${XRAY_REF:-v26.11.9}"
+XRAY_DIR="${NATIVE_DIR}/xray-core"
 
 SOILDTUNNEL_SRC="${NATIVE_DIR}/soildtunnel"
 
@@ -120,5 +127,23 @@ for abi in arm64-v8a armeabi-v7a; do
   cp "${src}" "${JNI_LIBS}/${abi}/libtor.so"
   echo "   jniLibs/${abi}/libtor.so ($(wc -c < "${src}" | tr -d ' ') bytes)"
 done
+
+# --- Xray-core (Config mode) ---------------------------------------------------
+# Config mode feeds public share links to Xray-core. Upstream publishes a
+# prebuilt android/arm64 only — its 32-bit artifact is a non-PIE linux binary
+# the Android loader will not run — so the sources are pinned here and both
+# ABIs get compiled by build-natives.sh. Runs as libxray.so out of
+# nativeLibraryDir, exactly like the tor daemon.
+echo "==> Fetching Xray-core ${XRAY_REF} (Config mode)"
+rm -rf "${XRAY_DIR}"
+if ! git clone --depth 1 --branch "${XRAY_REF}" https://github.com/XTLS/Xray-core.git "${XRAY_DIR}" >/dev/null 2>&1; then
+  echo "ERROR: could not clone Xray-core at ${XRAY_REF}" >&2
+  exit 1
+fi
+if [ ! -f "${XRAY_DIR}/go.mod" ] || [ ! -f "${XRAY_DIR}/go.sum" ]; then
+  echo "ERROR: Xray-core checkout at ${XRAY_DIR} has no go.mod/go.sum" >&2
+  exit 1
+fi
+echo "   Xray-core @ $(git -C "${XRAY_DIR}" describe --tags --always 2>/dev/null || echo "${XRAY_REF}")"
 
 echo "==> Native sources ready under ${NATIVE_DIR}"
