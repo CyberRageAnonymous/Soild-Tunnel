@@ -1,6 +1,7 @@
 package com.soildtunnel.app.core
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -49,6 +50,9 @@ object ConfigStore {
     private const val MAX_SOURCE_CHARS = 768 * 1024
     private const val MERGE_CAP = 400
     private const val PREFILTER_POOL = 80
+    private const val MAX_PER_BLOCK = 2
+    private const val PREFS_NAME = "config_store"
+    private const val KEY_SELECTED = "selected_uri"
     private const val PREFILTER_PARALLEL = 16
     private const val CONNECT_TIMEOUT_MS = 900
     private const val CACHE_FILE = "config_cache.json"
@@ -60,6 +64,18 @@ object ConfigStore {
     val updatedAt = MutableStateFlow(0L)
 
     private val mutex = Mutex()
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** The config the user tapped in the list, if they pinned one. */
+    fun selectedUri(context: Context): String? =
+        prefs(context).getString(KEY_SELECTED, null)?.takeIf { it.isNotBlank() }
+
+    /** Pins an entry to be tried first on the next connect; null clears it. */
+    fun select(context: Context, uri: String?) {
+        prefs(context).edit().putString(KEY_SELECTED, uri).apply()
+    }
 
     /** Returns a list no older than [TTL_MS], fetching one when needed. */
     suspend fun ensureFresh(context: Context): List<FreeConfig> = withContext(Dispatchers.IO) {
@@ -103,7 +119,7 @@ object ConfigStore {
             // worst case, while probing all four thousand would take minutes.
             val pool = merged.take(PREFILTER_POOL)
             val alive = prefilter(pool).ifEmpty { pool }
-            val best = alive.take(MAX_CONFIGS)
+            val best = diverse(alive).take(MAX_CONFIGS)
             val now = System.currentTimeMillis()
             publish(best, now)
             saveCache(context, best, now)
@@ -172,6 +188,40 @@ object ConfigStore {
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * One operator sells a /24 full of entries, so a raw list can hand the
+     * whole top 20 to a single host — dead, and the entire batch is dead
+     * with it. Entries are kept in rank order but at most [MAX_PER_BLOCK]
+     * per block, with the spillover appended behind them so a thin list
+     * still fills up.
+     */
+    private fun diverse(list: List<FreeConfig>): List<FreeConfig> {
+        val counts = HashMap<String, Int>(list.size)
+        val primary = ArrayList<FreeConfig>(list.size)
+        val overflow = ArrayList<FreeConfig>()
+        for (cfg in list) {
+            val key = blockKey(cfg.host)
+            val seen = counts[key] ?: 0
+            if (seen >= MAX_PER_BLOCK) {
+                overflow.add(cfg)
+            } else {
+                counts[key] = seen + 1
+                primary.add(cfg)
+            }
+        }
+        return primary + overflow
+    }
+
+    /** The /24 of an IPv4 literal, otherwise the name itself. */
+    private fun blockKey(host: String): String {
+        val octets = host.split('.')
+        return if (octets.size == 4 && octets.all { it.toIntOrNull() != null }) {
+            octets.take(3).joinToString(".")
+        } else {
+            host
         }
     }
 

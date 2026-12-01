@@ -27,13 +27,24 @@ object XrayManager {
     private const val TAG = "xray"
     private const val START_TIMEOUT_MS = 10_000L
     private const val GRACEFUL_EXIT_MS = 500L
-    private const val PROBE_TIMEOUT_MS = 5_000
+    private const val REAP_MS = 250L
+    private const val PORT_RELEASE_TIMEOUT_MS = 1_500L
+    // Two targets, so a dead node must not burn more than ~6 s of the
+    // candidate budget before the list moves on.
+    private const val PROBE_TIMEOUT_MS = 3_000
+
+    /** CONNECT targets tried in order until one of them opens. */
+    private val PROBE_TARGETS = listOf("1.1.1.1" to 443, "www.gstatic.com" to 443)
 
     private val lock = Any()
     private var process: Process? = null
 
     @Volatile
     private var running = false
+
+    /** Set only by [stop], so an exit we did not ask for can be reported. */
+    @Volatile
+    private var stopRequested = false
 
     fun isAlive(): Boolean = running && process?.isAlive == true
 
@@ -44,6 +55,7 @@ object XrayManager {
      */
     suspend fun start(context: Context, config: FreeConfig): Unit = withContext(Dispatchers.IO) {
         stop()
+        awaitPortFree()
         val bin = File(context.applicationInfo.nativeLibraryDir, "libxray.so")
         if (!bin.exists()) {
             throw IllegalStateException("Xray binary missing: ${bin.absolutePath}")
@@ -64,22 +76,39 @@ object XrayManager {
             .start()
         synchronized(lock) { process = proc }
         running = true
+        stopRequested = false
 
         // Drain stdout so a full pipe never blocks xray; lines land in the
         // in-app diagnostics panel only (release logcat stays clean, same
-        // policy as the engine).
+        // policy as the engine). Xray reports a rejected config as an
+        // [Error] line, and that is the one line a reader must not miss
+        // among the deprecation warnings, so it is raised to error level.
         Thread({
             try {
                 proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { DiagnosticsLog.d(TAG, it) }
+                    lines.forEach { line ->
+                        if (line.contains("[Error]")) {
+                            DiagnosticsLog.e(TAG, line)
+                        } else {
+                            DiagnosticsLog.d(TAG, line)
+                        }
+                    }
                 }
             } catch (_: Exception) {
             } finally {
-                DiagnosticsLog.w(TAG, "xray output stream closed.")
+                // Distinguishes "xray died under us" from "we stopped it":
+                // a spontaneous exit is a bug or a crash, not a dead node.
+                val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+                if (stopRequested) {
+                    DiagnosticsLog.d(TAG, "xray stopped (exit $code)")
+                } else {
+                    DiagnosticsLog.e(TAG, "xray EXITED ON ITS OWN (exit $code)")
+                }
             }
         }, "xray-log").apply { isDaemon = true }.start()
 
         DiagnosticsLog.i(TAG, "Spawned for ${config.type} ${config.host}:${config.port}")
+        val waitStart = System.currentTimeMillis()
         val up = PortProbe.awaitOpen(
             "127.0.0.1",
             SOCKS_PORT,
@@ -90,6 +119,18 @@ object XrayManager {
             stop()
             throw IllegalStateException(context.getString(R.string.err_config_start))
         }
+        // The port can answer while the previous instance is still letting go
+        // of it; only our own child being alive proves this spawn is the one
+        // listening.
+        if (!isAlive()) {
+            stop()
+            throw IllegalStateException(context.getString(R.string.err_config_start))
+        }
+        DiagnosticsLog.d(
+            TAG,
+            "port ${SOCKS_PORT} open after ${System.currentTimeMillis() - waitStart}ms, " +
+                "alive=${isAlive()}",
+        )
     }
 
     /**
@@ -97,19 +138,35 @@ object XrayManager {
      * stable public host. The reply only arrives once Xray has opened the
      * real upstream connection, so success means the node actually routes
      * traffic — unlike the local port, which answers even for dead nodes.
+     *
+     * Two targets, on purpose: the bare IP needs no resolver anywhere on the
+     * path, and the domain covers exits that only carry web traffic. Either
+     * answer counts as a working node.
      */
-    fun probe(timeoutMs: Int = PROBE_TIMEOUT_MS): Boolean {
+    fun probe(timeoutMs: Int = PROBE_TIMEOUT_MS): Boolean =
+        PROBE_TARGETS.any { (host, port) -> probeOnce(host, port, timeoutMs) }
+
+    private fun probeOnce(host: String, port: Int, timeoutMs: Int): Boolean {
+        val t0 = System.currentTimeMillis()
+        fun since() = "${System.currentTimeMillis() - t0}ms"
         return try {
             Socket().use { socket ->
                 socket.soTimeout = timeoutMs
-                socket.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), timeoutMs)
+                try {
+                    socket.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), timeoutMs)
+                } catch (e: Exception) {
+                    DiagnosticsLog.w(TAG, "probe[$host]: connect to :$SOCKS_PORT failed after ${since()} (${e.message})")
+                    return false
+                }
                 val out = socket.getOutputStream()
                 val input = socket.getInputStream()
                 out.write(byteArrayOf(0x05, 0x01, 0x00))
                 out.flush()
                 val greet = readFully(input, 2)
-                if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) return false
-                val host = "www.gstatic.com"
+                if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) {
+                    DiagnosticsLog.w(TAG, "probe[$host]: bad greeting ${hex(greet)} after ${since()}")
+                    return false
+                }
                 // Exactly 6 + len bytes: an oversized backing array would ship a
                 // stray trailing byte the server reads as the next request.
                 val request = ByteBuffer.allocate(6 + host.length).apply {
@@ -119,17 +176,29 @@ object XrayManager {
                     put(0x03)
                     put(host.length.toByte())
                     put(host.toByteArray(Charsets.US_ASCII))
-                    putShort(443.toShort())
+                    putShort(port.toShort())
                 }.array()
                 out.write(request)
                 out.flush()
                 val reply = readFully(input, 4)
-                reply[0] == 0x05.toByte() && reply[1] == 0x00.toByte()
+                val ok = reply[0] == 0x05.toByte() && reply[1] == 0x00.toByte()
+                if (ok) {
+                    DiagnosticsLog.d(TAG, "probe[$host]: upstream open after ${since()}")
+                } else {
+                    // 1 = general failure, 2 = not allowed, 3 = network,
+                    // 4 = host unreachable, 5 = refused.
+                    DiagnosticsLog.w(TAG, "probe[$host]: CONNECT refused (${hex(reply)}) after ${since()}")
+                }
+                ok
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticsLog.w(TAG, "probe[$host]: ${e.javaClass.simpleName} after ${since()} (${e.message})")
             false
         }
     }
+
+    private fun hex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
 
     private fun readFully(input: InputStream, count: Int): ByteArray {
         val buf = ByteArray(count)
@@ -152,6 +221,7 @@ object XrayManager {
 
     /** Stops xray and waits for the OS to reap it, so the port is really free. */
     fun stop() {
+        stopRequested = true
         running = false
         val proc = synchronized(lock) {
             val p = process
@@ -162,7 +232,25 @@ object XrayManager {
             proc.destroy()
             if (!proc.waitFor(GRACEFUL_EXIT_MS, TimeUnit.MILLISECONDS)) {
                 proc.destroyForcibly()
+                proc.waitFor(REAP_MS, TimeUnit.MILLISECONDS)
             }
         }
+    }
+
+    /**
+     * Waits until nothing answers on [SOCKS_PORT] any more. destroyForcibly
+     * returns before the kernel drops the listener, and a fresh spawn that
+     * loses that race binds nothing while the dying socket still answers —
+     * the next probe then fails in milliseconds against a process that is
+     * already gone. Paid once per spawn, on the IO dispatcher, instead of
+     * once per probe.
+     */
+    private fun awaitPortFree() {
+        val deadline = System.currentTimeMillis() + PORT_RELEASE_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (!PortProbe.isOpen("127.0.0.1", SOCKS_PORT, timeoutMs = 200)) return
+            Thread.sleep(50)
+        }
+        DiagnosticsLog.w(TAG, "port ${SOCKS_PORT} still held after stop.")
     }
 }

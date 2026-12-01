@@ -45,6 +45,7 @@ import com.soildtunnel.app.core.SmartAuto
 import com.soildtunnel.app.core.StrategyMemo
 import com.soildtunnel.app.core.SocksTunBridge
 import com.soildtunnel.app.core.ConfigStore
+import com.soildtunnel.app.core.FreeConfig
 import com.soildtunnel.app.core.TorManager
 import com.soildtunnel.app.core.TunnelConfig
 import com.soildtunnel.app.core.XrayManager
@@ -548,8 +549,8 @@ class SoildTunnelVpnService : VpnService() {
      * still works.
      */
     private suspend fun tryConfigs(): Boolean {
-        var list = ConfigStore.ensureFresh(this)
-        if (list.isEmpty()) list = ConfigStore.refresh(this)
+        var list = withSelection(ConfigStore.ensureFresh(this))
+        if (list.isEmpty()) list = withSelection(ConfigStore.refresh(this))
         var attempts = 0
         val limit = (list.size * 2).coerceAtLeast(20)
         while (attempts < limit && list.isNotEmpty()) {
@@ -558,7 +559,7 @@ class SoildTunnelVpnService : VpnService() {
                 configCursor = 0
                 val fresh = ConfigStore.refresh(this)
                 if (fresh.isEmpty()) return false
-                list = fresh
+                list = withSelection(fresh)
             }
             val cfg = list[configCursor]
             configCursor++
@@ -581,12 +582,20 @@ class SoildTunnelVpnService : VpnService() {
             // The local port answers even for a dead node; only the CONNECT
             // probe proves the node still opens real upstream connections.
             if (!XrayManager.probe()) {
-                XrayManager.stop()
-                DiagnosticsLog.w(TAG, "Config probe failed — moving on.")
-                continue
+                // A dead daemon says nothing about the node — only about the
+                // entry, so move on. A live daemon with a failed CONNECT is
+                // ambiguous (filtered target, node refusing this host), so the
+                // full self-test gets the last word instead of a cheap probe.
+                if (!XrayManager.isAlive()) {
+                    XrayManager.stop()
+                    DiagnosticsLog.w(TAG, "Config probe failed and xray is gone — moving on.")
+                    continue
+                }
+                DiagnosticsLog.w(TAG, "Config probe failed with xray alive — full self-test decides.")
             }
-            val healthy = runCatching { Diagnostics.run(port = XrayManager.SOCKS_PORT) }
-                .getOrDefault(false)
+            val healthy = runCatching {
+                Diagnostics.run(port = XrayManager.SOCKS_PORT, graceMs = CONFIG_DIAGNOSTIC_GRACE_MS)
+            }.getOrDefault(false)
             if (healthy) return true
             XrayManager.stop()
             DiagnosticsLog.w(TAG, "Config self-test failed — moving on.")
@@ -654,6 +663,18 @@ class SoildTunnelVpnService : VpnService() {
                 throw IllegalStateException(getString(R.string.err_config_died))
             }
         }
+    }
+
+    /**
+     * Moves the config the user pinned in the settings list to the front, so
+     * the session tries that entry first and still falls through to the rest
+     * when it is dead — public entries expire within minutes, so a pin can
+     * never be the only thing tried.
+     */
+    private fun withSelection(list: List<FreeConfig>): List<FreeConfig> {
+        val uri = ConfigStore.selectedUri(this) ?: return list
+        if (list.none { it.uri == uri }) return list
+        return list.filter { it.uri == uri } + list.filter { it.uri != uri }
     }
 
     /** Starts the next healthy config and reports whether one was found. */
@@ -1834,6 +1855,14 @@ class SoildTunnelVpnService : VpnService() {
 
         /** Config-list passes with no healthy entry before the session gives up. */
         private const val CONFIG_ROTATION_GIVE_UP = 3
+
+        /**
+         * Budget Config mode gives the full self-test per candidate: the fast
+         * SOCKS probe already filtered the obviously dead nodes, so a second
+         * that fails here is dead too and must not hold the list for the
+         * engine's 90-second cold-start window.
+         */
+        private const val CONFIG_DIAGNOSTIC_GRACE_MS = 10_000L
 
         /** Passing checks (~1 min) that must hold before the migrate ladder resets. */
         private const val WATCHDOG_HEALTHY_CHECKS = 3

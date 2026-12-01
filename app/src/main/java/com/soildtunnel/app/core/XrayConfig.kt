@@ -99,6 +99,11 @@ object XrayConfig {
         val flow = vlessFlow(p["flow"])
         val encryption = vlessEncryption(p["encryption"])
 
+        // Xray refuses a VLESS hop with no transport security unless the
+        // address is local, so those links fail while the file is read —
+        // they are dropped here instead of costing an attempt later.
+        if (security == "none" && encryption == "none" && !isPrivateHost(host)) return null
+
         val outbound = JSONObject().apply {
             put("protocol", "vless")
             put(
@@ -221,6 +226,8 @@ object XrayConfig {
             "tls" -> "tls"
             else -> return null
         }
+        // Trojan has the same rule as VLESS: without TLS only local hops load.
+        if (security == "none" && !isPrivateHost(host)) return null
         val network = networkOf(p["type"]) ?: return null
 
         val outbound = JSONObject().apply {
@@ -460,6 +467,38 @@ object XrayConfig {
     private fun ssMethodOk(method: String): Boolean {
         val m = method.lowercase()
         return m in SS_METHODS || m.startsWith("2022-blake3-")
+    }
+
+    /**
+     * Whether an address is local in the sense Xray's "no transport
+     * security" rule uses: literal private ranges and the usual local
+     * name suffixes. Everything else (every public list entry) needs TLS.
+     */
+    private fun isPrivateHost(raw: String): Boolean {
+        val h = raw.trim().lowercase().removeSuffix(".")
+        if (h.isEmpty()) return false
+        if (h.contains(':')) {
+            return h == "::" || h == "::1" || h.startsWith("::ffff:") ||
+                h.startsWith("fc") || h.startsWith("fd") ||
+                h.startsWith("fe8") || h.startsWith("fe9") ||
+                h.startsWith("fea") || h.startsWith("feb")
+        }
+        val octets = h.split('.')
+        if (octets.size == 4) {
+            val nums = octets.map { it.toIntOrNull() }
+            if (nums.all { it != null }) {
+                val a = nums[0] ?: return false
+                val b = nums[1] ?: return false
+                return nums.all { (it ?: -1) in 0..255 } &&
+                    (a == 0 || a == 10 || a == 127 ||
+                        (a == 172 && b in 16..31) ||
+                        (a == 192 && b == 168) ||
+                        (a == 169 && b == 254) ||
+                        (a == 100 && b in 64..127))
+            }
+        }
+        return h == "localhost" || h.endsWith(".local") || h.endsWith(".lan") ||
+            h.endsWith(".internal") || h.endsWith(".home") || h.endsWith(".localdomain")
     }
 
     private fun hostOf(hostPort: String): String? {

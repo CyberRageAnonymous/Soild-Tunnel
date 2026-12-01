@@ -75,6 +75,10 @@ object Diagnostics {
     suspend fun run(
         host: String = TunnelConfig.SOCKS_HOST,
         port: Int = TunnelConfig.SOCKS_PORT,
+        // Config mode gates every candidate on this check, so its window has
+        // to stay short — a dead public node may not hold the whole session
+        // for the engine's 90-second cold-start grace.
+        graceMs: Long = OUTBOUND_GRACE_MS,
     ): Boolean = withContext(Dispatchers.IO) {
         resetChecks(host, port)
         DiagnosticsLog.i(TAG, "Starting connectivity self-test…")
@@ -105,7 +109,7 @@ object Diagnostics {
 
         // 3 + 4. TCP-via-proxy and DNS+HTTP end-to-end — CONCURRENT, each with
         // its own fast retry loop over the shared cold-start grace window.
-        val deadline = System.currentTimeMillis() + OUTBOUND_GRACE_MS
+        val deadline = System.currentTimeMillis() + graceMs
         val (tcp, info) = coroutineScope {
             val tcpJob = async {
                 DiagnosticsLog.updateCheck(C_TCP, CheckState.RUNNING)

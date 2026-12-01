@@ -2,6 +2,7 @@ package com.soildtunnel.app.ui
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -427,6 +428,7 @@ private fun ConfigSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(ConfigStore.selectedUri(context)) }
 
     fun refresh() {
         if (refreshing) return
@@ -465,19 +467,37 @@ private fun ConfigSection() {
                     .verticalScroll(rememberScrollState()),
             ) {
                 configs.forEachIndexed { index, cfg ->
+                    val pinned = selected == cfg.uri
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            // Tapping the pinned entry unpins it; any other
+                            // entry becomes the one tried first on connect.
+                            .clickable {
+                                selected = if (pinned) null else cfg.uri
+                                ConfigStore.select(context, selected)
+                            }
                             .padding(vertical = 3.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = if (pinned) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
+                            },
+                        )
                         Text(
                             text = "${index + 1}. ${cfg.name}",
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 8.dp),
                         )
                         Text(
                             text = "${cfg.type.uppercase()} · ${cfg.host}:${cfg.port}",
@@ -491,6 +511,8 @@ private fun ConfigSection() {
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            HelperText(stringResource(R.string.config_pick_hint))
         }
 
         Spacer(Modifier.height(12.dp))
