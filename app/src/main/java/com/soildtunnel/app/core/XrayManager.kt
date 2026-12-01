@@ -171,15 +171,17 @@ object XrayManager {
                     DiagnosticsLog.w(TAG, "probe[$host]: bad greeting ${hex(greet)} after ${since()}")
                     return false
                 }
-                // Exactly 6 + len bytes: an oversized backing array would ship a
-                // stray trailing byte the server reads as the next request.
-                val request = ByteBuffer.allocate(6 + host.length).apply {
+                // VER, CMD, RSV, ATYP, addr length, address, port — 5 + addr + 2.
+                // Sized exactly, since a backing array any larger ships a stray
+                // trailing byte the server reads as the next request.
+                val hostBytes = host.toByteArray(Charsets.US_ASCII)
+                val request = ByteBuffer.allocate(7 + hostBytes.size).apply {
                     put(0x05)
                     put(0x01)
                     put(0x00)
                     put(0x03)
-                    put(host.length.toByte())
-                    put(host.toByteArray(Charsets.US_ASCII))
+                    put(hostBytes.size.toByte())
+                    put(hostBytes)
                     putShort(port.toShort())
                 }.array()
                 out.write(request)
