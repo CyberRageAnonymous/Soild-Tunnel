@@ -39,10 +39,13 @@ No accounts. No logs. No trackers. One tap and you're free.
 | Protocol | How it works |
 |----------|-------------|
 | **MASQUE** | Disguises tunnel traffic as normal HTTPS/HTTP2 browsing. Hardest to detect. |
+| **Soild** | MASQUE with a choice of HTTP/2 or HTTP/3 transport, plus an optional hunt that walks the gateways until a foreign exit turns up. |
 | **WireGuard** | Blazing-fast modern VPN protocol. Best speed when not blocked. |
 | **GOOL** | Double-tunnel mode (WARP inside WARP) for maximum anti-DPI. |
 | **TUIC** | Modern QUIC (v5) over a server you bring yourself — your own endpoint, no WARP involved. |
 | **Tor** | Routes the whole device through the Tor network with official built-in bridges (or your own) and a pinnable exit country. |
+| **Config** | Runs free share links other people publish through Xray-core. No server of your own, nothing to set up — two lists, a refresh button, and one entry you can pin. |
+| **Heavy Censorship** | For networks where nothing connects on the first try: a ladder that climbs from Smart Auto through Tor over obfs4, Snowflake and Meek, then starts over instead of giving up. |
 | **Smart Auto** | Fingerprints your network's DPI and picks the best protocol automatically, with IPv6-plane racing and a 24h per-network strategy memory. |
 
 ### Anti-DPI Obfuscation
@@ -181,6 +184,60 @@ first connect can take a few minutes. Both IPv4 and IPv6 travel through
 the tunnel; IPv6 destinations are reached whenever the exit supports them.
 IPv6 can be switched off with the IPv6 Leak Protection toggle.
 
+### Config Mode
+
+No server, no account, no WARP: pick **Config** and the tunnel is built
+from free share links that other people publish. Xray-core runs them on a
+loopback SOCKS port and the TUN points at it — the rest of the app behaves
+exactly as it does on every other protocol.
+
+Two lists sit in the Advanced panel, and opening a card puts that list in
+use:
+
+- **Public configs** — community aggregators, kept fresh on a 30-minute
+  cache. Refresh List reads past the HTTP cache and starts a little
+  further down the list each time, so it never hands you the same entries
+  twice in a row.
+- **Soild Configs** — one plain file this project publishes at
+  [`CyberRageAnonymous/soild-configs`](https://github.com/CyberRageAnonymous/soild-configs).
+  Edit it on GitHub and the next refresh shows everyone the change; no app
+  release needed.
+
+Nothing gets in unchecked. Every entry is parsed into an outbound,
+de-duplicated and dropped unless it accepts a TCP connection, then spread
+across sources so one operator cannot fill the whole list. Before a session
+starts, an entry has to carry real traffic back through the tunnel — a
+SOCKS connect with its reply read in full, then a plain HTTP request that
+gets an HTTP answer.
+
+Tap any entry to make it **the only one** the next connect tries, and tap
+it again to go back to walking the list. The pick is kept between launches,
+so closing the app does not put you back on the whole list. Public entries
+die within minutes, so a session that loses its node rotates to the next
+one and pulls a fresh batch once the list is burned.
+
+These are free nodes run by strangers, and your traffic exits on their
+servers — treat this mode as a last resort, not a private tunnel.
+
+### Heavy Censorship
+
+For the networks where the first attempt never works. Pick **Heavy
+Censorship** and the app climbs a four-rung ladder, each rung a full
+session with its own retries:
+
+1. **Smart Auto** — your settings, fingerprinted and planned as usual
+2. **Tor over obfs4**
+3. **Tor over Snowflake**
+4. **Tor over Meek**
+
+A rung only ends once its own supervisor has burned through every retry,
+so the loop simply moves up. When the last rung is dead it does not give
+up: it waits 15 seconds, then 30, a minute and on up to ten, takes a fresh
+network fingerprint and starts the ladder again — until something connects
+or you disconnect.
+
+Heavy mode runs on its own, so turn the protocol chain off first.
+
 ### Appearance
 
 Dark glass by default, with a Light theme, System-follow option and the
@@ -228,6 +285,9 @@ backdrop, flat panels with neon casing) in the Theme card in settings.
   behavior, and WARP edge reachability before launch. Classifies the network
   into OPEN / SNI_FILTERING / UDP_THROTTLED / HOSTILE and builds an ordered
   strategy ladder.
+- **Xray-core** — Runs Config mode. Share links are parsed into Xray
+  outbounds and served on a loopback SOCKS port that the TUN points at;
+  built in CI from a pinned release and credited in the About panel.
 
 ---
 
@@ -301,6 +361,14 @@ The release build is fully automated via
 | Noize | Off | Anti-DPI obfuscation level |
 | Fragment | Off | TLS ClientHello fragmentation |
 | ECH | Off | Encrypted Client Hello |
+
+### Config
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Public configs | In use | Community share links, cached for 30 minutes |
+| Soild Configs | — | The list this project publishes; opening its card puts it in use |
+| Refresh list | — | Re-reads past the HTTP cache and starts further down the list |
+| Tap an entry | (none) | Connect only to that config; tap it again to release it |
 
 ### DNS
 | Setting | Default | Description |
@@ -381,9 +449,12 @@ SoildTunnel collects **zero** data. There are:
 - No third-party SDKs
 - No ads
 
-Your connection metadata never leaves your device. The only network calls
-the app makes are to Cloudflare WARP endpoints and optional IP geolocation
-checks (ip-api.com) through the tunnel itself.
+Your connection metadata never leaves your device. The only things the
+app fetches by itself are the update check on GitHub, the built-in Tor
+bridges, the config lists in Config mode (plain raw files on GitHub), and
+— only when you switch them on — Cloudflare DoH/DoT resolvers and an IP
+geolocation lookup (ip-api.com) through the tunnel. Everything else is
+computed locally.
 
 ---
 
