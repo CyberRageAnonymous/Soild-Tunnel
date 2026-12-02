@@ -553,10 +553,16 @@ private fun ConfigSection(list: ConfigStore.ListId) {
                 }
             }
             Spacer(Modifier.height(6.dp))
+            // The pin can live in the other list while this one is showing,
+            // so the hint says what's actually on screen.
+            val pinnedHere = selected != null && configs.any { it.uri == selected }
             HelperText(
                 stringResource(
-                    if (selected == null) R.string.config_pick_hint
-                    else R.string.config_unpin_hint,
+                    when {
+                        selected == null -> R.string.config_pick_hint
+                        pinnedHere -> R.string.config_unpin_hint
+                        else -> R.string.config_pin_other_list
+                    },
                 ),
             )
         }

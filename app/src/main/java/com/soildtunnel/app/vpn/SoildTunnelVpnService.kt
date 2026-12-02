@@ -510,7 +510,6 @@ class SoildTunnelVpnService : VpnService() {
     private suspend fun connectConfig(profile: ConnectionProfile) {
         SoildTunnelController.setState(ConnectionState.Launching)
         updateNotification(getString(R.string.config_starting))
-        DiagnosticsLog.i(TAG, "Config: loading ${ConfigStore.listId.value.name.lowercase()} configs…")
         lockdownTunActive = false
         cleanupNativeOnly()
 
@@ -518,6 +517,7 @@ class SoildTunnelVpnService : VpnService() {
         if (configs.isEmpty()) {
             throw IllegalStateException(getString(R.string.err_config_none))
         }
+        DiagnosticsLog.i(TAG, "Config: ${configs.size} to try from ${ConfigStore.listId.value.name.lowercase()}.")
         if (!tryConfigs(configs)) {
             if (profile.killSwitch || profile.strictKillSwitch) {
                 enterLockdown(profile)

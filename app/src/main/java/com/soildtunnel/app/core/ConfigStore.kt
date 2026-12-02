@@ -108,7 +108,9 @@ object ConfigStore {
     private fun loadListId(context: Context) {
         if (listLoaded) return
         listLoaded = true
-        val stored = prefs(context).getString(KEY_LIST, null)
+        // A pin decides which list opens. It's what the next connect uses, so
+        // show the list it came from instead of whatever card was left open.
+        val stored = pinList(context)?.name ?: prefs(context).getString(KEY_LIST, null)
         val id = runCatching { ListId.valueOf(stored ?: "") }.getOrNull() ?: ListId.PUBLIC
         listId.value = id
     }
@@ -131,21 +133,37 @@ object ConfigStore {
         }
 
     /**
-     * The config the user tapped in the list, if they pinned one in the list
-     * that is in use. The pin carries the list it was taken from, so opening
-     * the other card cannot leave a stale pick behind.
+     * The config the user tapped in the list, if they pinned one. Read it
+     * whichever list is active — the pin belongs to the user, not to the card
+     * they made it in, so opening the other card must not hide it and drop
+     * the next connect back onto the whole list. The prefix only says which
+     * list to open with it.
      */
     fun selectedUri(context: Context): String? {
         loadListId(context)
         val raw = prefs(context).getString(KEY_SELECTED, null) ?: return null
-        val sep = raw.indexOf('|')
-        // A pin saved before the lists existed has no prefix; keep it working.
-        if (sep < 0) return raw.takeIf { it.isNotBlank() }
-        if (raw.substring(0, sep) != listId.value.name) return null
-        return raw.substring(sep + 1).takeIf { it.isNotBlank() }
+        return pinUri(raw).takeIf { it.isNotBlank() }
     }
 
-    /** Pins an entry as the only one the next connect uses; null clears it. */
+    /** The list a pin came from, or null for one saved before lists existed. */
+    private fun pinList(context: Context): ListId? {
+        val raw = prefs(context).getString(KEY_SELECTED, null) ?: return null
+        val sep = raw.indexOf('|')
+        if (sep <= 0) return null
+        return runCatching { ListId.valueOf(raw.substring(0, sep)) }.getOrNull()
+    }
+
+    /** The share link itself, with the list prefix taken off if there is one. */
+    private fun pinUri(raw: String): String {
+        val sep = raw.indexOf('|')
+        return if (sep < 0) raw else raw.substring(sep + 1)
+    }
+
+    /**
+     * Pins an entry as the only one the next connect uses; null clears it.
+     * The list it was picked from rides along, so the next launch opens that
+     * list with the entry in view.
+     */
     fun select(context: Context, uri: String?, list: ListId = listId.value) {
         val stored = uri?.let { "${list.name}|$it" }
         prefs(context).edit().putString(KEY_SELECTED, stored).apply()
