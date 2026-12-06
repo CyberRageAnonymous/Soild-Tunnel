@@ -68,8 +68,8 @@ android {
         applicationId = "com.soildtunnel.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.1.6"
+        versionCode = 18
+        versionName = "1.1.7"
 
         ndk {
             // We ship arm64 (primary) and arm builds.
