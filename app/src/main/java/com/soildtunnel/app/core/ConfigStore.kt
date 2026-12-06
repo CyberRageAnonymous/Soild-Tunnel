@@ -406,9 +406,21 @@ object ConfigStore {
 
     private suspend fun prefilter(list: List<FreeConfig>): List<FreeConfig> = coroutineScope {
         list.chunked(PREFILTER_PARALLEL).flatMap { chunk ->
-            chunk.map { cfg -> async { cfg.takeIf { tcpOpen(it.host, it.port) } } }.awaitAll().filterNotNull()
+            chunk.map { cfg ->
+                async {
+                    cfg.takeIf { udpOnly(it) || tcpOpen(it.host, it.port) }
+                }
+            }.awaitAll().filterNotNull()
         }
     }
+
+    /**
+     * Outbounds that talk UDP and never answer a TCP dial: masque runs on
+     * QUIC and wireguard on its own port, so probing them over TCP would
+     * rank every one of them as a dead node.
+     */
+    private fun udpOnly(cfg: FreeConfig): Boolean =
+        cfg.type == "masque" || cfg.type == "wireguard"
 
     private fun tcpOpen(host: String, port: Int): Boolean = try {
         Socket().use { socket ->

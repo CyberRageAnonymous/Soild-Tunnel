@@ -186,10 +186,13 @@ IPv6 can be switched off with the IPv6 Leak Protection toggle.
 
 ### Config Mode
 
-No server, no account, no WARP: pick **Config** and the tunnel is built
-from free share links that other people publish. Xray-core runs them on a
-loopback SOCKS port and the TUN points at it — the rest of the app behaves
-exactly as it does on every other protocol.
+No server, no account: pick **Config** and the tunnel is built from free
+share links that other people publish. Xray-core runs them on a loopback
+SOCKS port and the TUN points at it — the rest of the app behaves exactly as
+it does on every other protocol. VLESS, VMess, Trojan and Shadowsocks all
+work, and the `masque://` and `wireguard://` links WARP generators hand out
+are read too, so a WARP identity or a MASQUE server of your own can sit in
+either list alongside them.
 
 Two lists sit in the Advanced panel, and opening a card puts that list in
 use:
@@ -204,11 +207,12 @@ use:
   release needed.
 
 Nothing gets in unchecked. Every entry is parsed into an outbound,
-de-duplicated and dropped unless it accepts a TCP connection, then spread
-across sources so one operator cannot fill the whole list. Before a session
-starts, an entry has to carry real traffic back through the tunnel — a
-SOCKS connect with its reply read in full, then a plain HTTP request that
-gets an HTTP answer.
+de-duplicated and dropped unless it accepts a TCP connection — masque and
+wireguard entries skip that step, since they only speak UDP and a TCP dial
+at their port would always call them dead — then spread across sources so
+one operator cannot fill the whole list. Before a session starts, an entry
+has to carry real traffic back through the tunnel — a SOCKS connect with its
+reply read in full, then a plain HTTP request that gets an HTTP answer.
 
 Tap any entry to make it **the only one** the next connect tries, and tap
 it again to go back to walking the list. The pick is kept between launches,

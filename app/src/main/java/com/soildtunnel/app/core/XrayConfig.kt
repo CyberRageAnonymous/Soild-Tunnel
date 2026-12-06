@@ -9,7 +9,7 @@ import org.json.JSONObject
 data class FreeConfig(
     /** Human-readable name from the share link (falls back to the host). */
     val name: String,
-    /** Protocol family: vless / vmess / trojan / ss. */
+    /** Protocol family: vless / vmess / trojan / ss / masque / wireguard. */
     val type: String,
     val host: String,
     val port: Int,
@@ -20,11 +20,11 @@ data class FreeConfig(
 )
 
 /**
- * Turns a public share URI (vless://, vmess://, trojan://, ss://) into the
- * outbound half of an Xray JSON config and wraps it with the local SOCKS
- * inbound the TUN bridge dials. Anything that cannot be expressed is dropped
- * at parse time, so a malformed aggregator line never costs a connection
- * attempt later.
+ * Turns a public share URI (vless://, vmess://, trojan://, ss://, masque://,
+ * wireguard://) into the outbound half of an Xray JSON config and wraps it
+ * with the local SOCKS inbound the TUN bridge dials. Anything that cannot be
+ * expressed is dropped at parse time, so a malformed aggregator line never
+ * costs a connection attempt later.
  */
 object XrayConfig {
 
@@ -42,6 +42,12 @@ object XrayConfig {
 
     private val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
 
+    /** The tunnel address Cloudflare hands every WARP device. */
+    private const val WARP_ADDRESS = "172.16.0.2/32"
+
+    /** WireGuard's own port, for the links that leave it out. */
+    private const val WG_PORT = 51820
+
     fun parse(uri: String): FreeConfig? {
         val u = uri.trim()
         return try {
@@ -50,6 +56,9 @@ object XrayConfig {
                 u.startsWith("vmess://") -> vmess(u)
                 u.startsWith("trojan://") -> trojan(u)
                 u.startsWith("ss://") -> shadowsocks(u)
+                u.startsWith("masque://") -> masque(u)
+                u.startsWith("wireguard://") -> wireguard(u)
+                u.startsWith("wg://") -> wireguard(u)
                 else -> null
             }
         } catch (_: Exception) {
@@ -319,6 +328,189 @@ object XrayConfig {
         return FreeConfig(name, "ss", host, port, outbound, u)
     }
 
+    // ---------------------------------------------------------------- masque
+
+    /**
+     * The masque:// link v2rayNG writes, in both shapes it ships: a WARP
+     * identity — the userinfo is the WARP private key and "publickey" its
+     * peer — or a plain MASQUE server that trusts a "user"/"pass" pair or
+     * headers of its own. Both land in the same outbound, with the WARP block
+     * only present when the link carries a key pair.
+     */
+    private fun masque(u: String): FreeConfig? {
+        val body = u.removePrefix("masque://")
+        val main = body.substringBefore('#')
+        val name = displayName(body.substringAfter('#', ""))
+        // Same "@" rule as vless. The userinfo is base64, so a "+" in it is
+        // data and has to reach Xray the way it was written.
+        val head = main.substringBefore('?')
+        val p = queryParams(main.substringAfter('?', ""))
+        val at = head.lastIndexOf('@')
+        val secret = if (at >= 0) decode(head.substring(0, at)) else ""
+        val hostPort = if (at >= 0) head.substring(at + 1) else head
+        val host = hostOf(hostPort) ?: return null
+        val port = portOf(hostPort) ?: 443
+
+        val publicKey = (p["publickey"] ?: p["public_key"]).orEmpty()
+        // WARP signs with a key pair; half of one never handshakes, so such a
+        // link is dropped here rather than kept as a config that always dies.
+        if (secret.isEmpty() != publicKey.isEmpty()) return null
+
+        val user = p["user"].orEmpty()
+        val pass = p["pass"].orEmpty()
+        if (secret.isNotEmpty() && (user.isNotEmpty() || pass.isNotEmpty())) return null
+
+        val transport = JSONObject()
+        if (publicKey.isNotEmpty()) {
+            transport.put(
+                "warp",
+                JSONObject().apply {
+                    put("privateKey", secret)
+                    put("publicKey", publicKey)
+                    put("address", JSONArray(p["address"].addrList(WARP_ADDRESS)))
+                },
+            )
+        } else {
+            user.takeIf { it.isNotEmpty() }?.let { transport.put("user", it) }
+            pass.takeIf { it.isNotEmpty() }?.let { transport.put("pass", it) }
+        }
+        p["host"]?.takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('?') }
+            ?.let { transport.put("host", it) }
+        p["path"]?.takeIf { it.isNotBlank() && masquePathOk(it) }
+            ?.let { transport.put("path", it) }
+        // The headers param is a JSON object of strings, and it is what a
+        // custom server usually authenticates with — a link that is not one
+        // is not worth an attempt.
+        p["headers"]?.takeIf { it.isNotBlank() }?.let { raw ->
+            val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            val headers = JSONObject()
+            for (key in json.keys()) {
+                val value = json.opt(key) as? String ?: return null
+                when (key.lowercase()) {
+                    // The transport owns these two; Xray refuses them inside
+                    // "headers", with the host still usable as its own field.
+                    "host" -> if (value.isNotBlank() && !value.contains('/')) transport.put("host", value)
+                    "capsule-protocol" -> Unit
+                    "authorization" ->
+                        if (user.isNotEmpty() || pass.isNotEmpty()) return null
+                        else headers.put(key, value)
+                    else -> headers.put(key, value)
+                }
+            }
+            if (headers.length() > 0) transport.put("headers", headers)
+        }
+
+        // MASQUE is QUIC and always TLS; the SNI only matters when the
+        // server's certificate is checked against something other than the
+        // address the link already names.
+        val tls = JSONObject()
+        p["sni"]?.takeIf { it.isNotBlank() }?.let { tls.put("serverName", it) }
+        p["alpn"]?.let { alpn ->
+            JSONArray(alpn.split(',').map { it.trim() }.filter { it.isNotBlank() })
+                .takeIf { it.length() > 0 }?.let { tls.put("alpn", it) }
+        }
+        val dns = ipsOf(p["dns"])
+
+        val outbound = JSONObject().apply {
+            put("protocol", "masque")
+            put(
+                "settings",
+                JSONObject().apply {
+                    put("address", host)
+                    put("port", port)
+                    // Xray only takes literal addresses here, so a name the
+                    // link added is left out instead of failing the config.
+                    if (dns.isNotEmpty()) put("remoteDNS", JSONArray(dns))
+                },
+            )
+            put(
+                "streamSettings",
+                JSONObject().apply {
+                    put("network", "masque")
+                    put("security", "tls")
+                    put("masqueSettings", transport)
+                    if (tls.length() > 0) put("tlsSettings", tls)
+                },
+            )
+        }.toString()
+        return FreeConfig(name, "masque", host, port, outbound, u)
+    }
+
+    // ------------------------------------------------------------- wireguard
+
+    /**
+     * wireguard:// (and the short wg://) as WARP and Amnezia generators write
+     * it: the userinfo is the client secret key, the query carries the peer's
+     * public key, its endpoint and the tunnel addresses.
+     */
+    private fun wireguard(u: String): FreeConfig? {
+        val body = if (u.startsWith("wg://")) u.removePrefix("wg://") else u.removePrefix("wireguard://")
+        val main = body.substringBefore('#')
+        val name = displayName(body.substringAfter('#', ""))
+        val head = main.substringBefore('?')
+        val p = queryParams(main.substringAfter('?', ""))
+        val at = head.lastIndexOf('@')
+        if (at <= 0) return null
+        val secret = decode(head.substring(0, at))
+        val hostPort = head.substring(at + 1)
+        val host = hostOf(hostPort) ?: return null
+        val port = portOf(hostPort) ?: WG_PORT
+        if (!wgKeyOk(secret)) return null
+
+        val publicKey = (p["publickey"] ?: p["public_key"] ?: p["peerPublicKey"]).orEmpty()
+        if (!wgKeyOk(publicKey)) return null
+
+        val psk = (p["presharedkey"] ?: p["pre-shared-key"] ?: p["psk"]).orEmpty()
+        if (psk.isNotEmpty() && !wgKeyOk(psk)) return null
+
+        val peer = JSONObject().apply {
+            put("publicKey", publicKey)
+            put("endpoint", "$host:$port")
+            p["keepalive"]?.toIntOrNull()?.takeIf { it in 0..65535 }?.let { put("keepAlive", it) }
+            p["allowedips"].addrList().takeIf { it.isNotEmpty() }?.let {
+                put("allowedIPs", JSONArray(it))
+            }
+            psk.takeIf { it.isNotEmpty() }?.let { put("preSharedKey", it) }
+        }
+
+        val reserved = p["reserved"]?.takeIf { it.isNotBlank() }?.let { raw ->
+            val parts = raw.split(',').map { it.trim() }
+            when {
+                parts.size == 3 && parts.all { (it.toIntOrNull() ?: -1) in 0..255 } ->
+                    JSONArray(parts.map { it.toInt() })
+                // Some generators send the three bytes already encoded;
+                // Xray reads the field either way, as long as it is 3 bytes.
+                else -> {
+                    val bytes = runCatching {
+                        Base64.decode(raw.replace('-', '+').replace('_', '/'), Base64.DEFAULT)
+                    }.getOrNull() ?: return null
+                    if (bytes.size != 3) return null
+                    JSONArray(bytes.map { it.toInt() and 0xFF })
+                }
+            }
+        }
+
+        val settings = JSONObject().apply {
+            put("isClient", true)
+            // The wireguard outbound prefers its own kernel tun over ours,
+            // and this app owns the VPN interface — so it stays on the
+            // built-in stack, which needs no privileges at all.
+            put("noKernelTun", true)
+            put("secretKey", secret)
+            put("address", JSONArray(p["address"].addrList(WARP_ADDRESS)))
+            put("peers", JSONArray().put(peer))
+            reserved?.let { put("reserved", it) }
+            p["mtu"]?.toIntOrNull()?.takeIf { it in 576..9000 }?.let { put("mtu", it) }
+            ipsOf(p["dns"]).takeIf { it.isNotEmpty() }?.let { put("remoteDNS", JSONArray(it)) }
+        }.toString()
+
+        val outbound = JSONObject().apply {
+            put("protocol", "wireguard")
+            put("settings", JSONObject(settings))
+        }.toString()
+        return FreeConfig(name, "wireguard", host, port, outbound, u)
+    }
+
     // ------------------------------------------------------------- internals
 
     /** Shared transport block: network + TLS/REALITY + per-transport settings. */
@@ -473,6 +665,57 @@ object XrayConfig {
     private fun ssMethodOk(method: String): Boolean {
         val m = method.lowercase()
         return m in SS_METHODS || m.startsWith("2022-blake3-")
+    }
+
+    /**
+     * The comma list of a share link, narrowed to entries that look like an
+     * address, with [fallback] standing in when nothing survives the filter.
+     */
+    private fun String?.addrList(fallback: String? = null): List<String> {
+        val out = this.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { isAddrish(it) }
+        return out.ifEmpty { listOfNotNull(fallback) }
+    }
+
+    /** Addresses a link offers for DNS; Xray only reads literal ones. */
+    private fun ipsOf(raw: String?): List<String> = raw.addrList().filter { '/' !in it }
+
+    /** "1.1.1.1", "::1" and the same with a prefix length. */
+    private fun isAddrish(value: String): Boolean {
+        if (value.isEmpty()) return false
+        val addr = value.substringBefore('/')
+        val prefix = value.substringAfter('/', "").toIntOrNull()
+        if ('/' in value && prefix == null) return false
+        if (prefix != null && prefix !in 0..128) return false
+        if (addr.contains(':')) return true
+        val octets = addr.split('.')
+        return octets.size == 4 && octets.all { (it.toIntOrNull() ?: -1) in 0..255 }
+    }
+
+    /**
+     * Whether a MASQUE path survives the one check Xray makes on it: it has to
+     * start at the root, and only the six URI templates it expands itself may
+     * leave braces behind.
+     */
+    private fun masquePathOk(path: String): Boolean {
+        if (!path.startsWith("/")) return false
+        val left = path
+            .replace("{target}", "")
+            .replace("{ipproto}", "")
+            .replace("{?target,ipproto}", "")
+            .replace("{?ipproto,target}", "")
+            .replace("{&target,ipproto}", "")
+            .replace("{&ipproto,target}", "")
+        return !left.contains('{') && !left.contains('}')
+    }
+
+    /** A Curve25519 secret or public key, in hex or in base64. */
+    private fun wgKeyOk(key: String): Boolean {
+        val v = key.trim().trimEnd('=')
+        if (v.length < 40) return false
+        return v.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '-' || it == '_' }
     }
 
     /**
