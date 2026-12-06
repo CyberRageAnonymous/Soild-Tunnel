@@ -42,6 +42,11 @@ object XrayConfig {
 
     private val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
 
+    /** The protocols a whole pasted config can be carrying for this mode. */
+    private val JSON_PROTOCOLS = setOf(
+        "vless", "vmess", "trojan", "shadowsocks", "masque", "wireguard",
+    )
+
     /** The tunnel address Cloudflare hands every WARP device. */
     private const val WARP_ADDRESS = "172.16.0.2/32"
 
@@ -59,6 +64,7 @@ object XrayConfig {
                 u.startsWith("masque://") -> masque(u)
                 u.startsWith("wireguard://") -> wireguard(u)
                 u.startsWith("wg://") -> wireguard(u)
+                u.startsWith("{") -> json(u)
                 else -> null
             }
         } catch (_: Exception) {
@@ -331,18 +337,14 @@ object XrayConfig {
     // ---------------------------------------------------------------- masque
 
     /**
-     * The masque:// link v2rayNG writes, in both shapes it ships: a WARP
-     * identity — the userinfo is the WARP private key and "publickey" its
-     * peer — or a plain MASQUE server that trusts a "user"/"pass" pair or
-     * headers of its own. Both land in the same outbound, with the WARP block
-     * only present when the link carries a key pair.
+     * masque:// as v2rayNG writes it: either a WARP identity — the userinfo
+     * is the private key and "publickey" its peer — or a plain MASQUE server
+     * authenticating with "user"/"pass" or a "headers" object.
      */
     private fun masque(u: String): FreeConfig? {
         val body = u.removePrefix("masque://")
         val main = body.substringBefore('#')
         val name = displayName(body.substringAfter('#', ""))
-        // Same "@" rule as vless. The userinfo is base64, so a "+" in it is
-        // data and has to reach Xray the way it was written.
         val head = main.substringBefore('?')
         val p = queryParams(main.substringAfter('?', ""))
         val at = head.lastIndexOf('@')
@@ -352,8 +354,8 @@ object XrayConfig {
         val port = portOf(hostPort) ?: 443
 
         val publicKey = (p["publickey"] ?: p["public_key"]).orEmpty()
-        // WARP signs with a key pair; half of one never handshakes, so such a
-        // link is dropped here rather than kept as a config that always dies.
+        // Half a key pair never handshakes, so drop the link now instead of
+        // keeping a config that always dies.
         if (secret.isEmpty() != publicKey.isEmpty()) return null
 
         val user = p["user"].orEmpty()
@@ -378,17 +380,16 @@ object XrayConfig {
             ?.let { transport.put("host", it) }
         p["path"]?.takeIf { it.isNotBlank() && masquePathOk(it) }
             ?.let { transport.put("path", it) }
-        // The headers param is a JSON object of strings, and it is what a
-        // custom server usually authenticates with — a link that is not one
-        // is not worth an attempt.
+        // "headers" is a JSON object of strings — how a custom server usually
+        // authenticates; a link whose value is not one is not worth a try.
         p["headers"]?.takeIf { it.isNotBlank() }?.let { raw ->
             val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
             val headers = JSONObject()
             for (key in json.keys()) {
                 val value = json.opt(key) as? String ?: return null
                 when (key.lowercase()) {
-                    // The transport owns these two; Xray refuses them inside
-                    // "headers", with the host still usable as its own field.
+                    // Xray refuses these two inside "headers"; the host still
+                    // has a field of its own above.
                     "host" -> if (value.isNotBlank() && !value.contains('/')) transport.put("host", value)
                     "capsule-protocol" -> Unit
                     "authorization" ->
@@ -400,9 +401,7 @@ object XrayConfig {
             if (headers.length() > 0) transport.put("headers", headers)
         }
 
-        // MASQUE is QUIC and always TLS; the SNI only matters when the
-        // server's certificate is checked against something other than the
-        // address the link already names.
+        // MASQUE is QUIC and always runs under TLS.
         val tls = JSONObject()
         p["sni"]?.takeIf { it.isNotBlank() }?.let { tls.put("serverName", it) }
         p["alpn"]?.let { alpn ->
@@ -440,8 +439,8 @@ object XrayConfig {
 
     /**
      * wireguard:// (and the short wg://) as WARP and Amnezia generators write
-     * it: the userinfo is the client secret key, the query carries the peer's
-     * public key, its endpoint and the tunnel addresses.
+     * it: userinfo is the client secret key, the query the peer's public key,
+     * endpoint and tunnel addresses.
      */
     private fun wireguard(u: String): FreeConfig? {
         val body = if (u.startsWith("wg://")) u.removePrefix("wg://") else u.removePrefix("wireguard://")
@@ -478,8 +477,8 @@ object XrayConfig {
             when {
                 parts.size == 3 && parts.all { (it.toIntOrNull() ?: -1) in 0..255 } ->
                     JSONArray(parts.map { it.toInt() })
-                // Some generators send the three bytes already encoded;
-                // Xray reads the field either way, as long as it is 3 bytes.
+                // Or the three bytes already encoded; either spelling works
+                // for Xray as long as it ends up 3 bytes.
                 else -> {
                     val bytes = runCatching {
                         Base64.decode(raw.replace('-', '+').replace('_', '/'), Base64.DEFAULT)
@@ -492,9 +491,8 @@ object XrayConfig {
 
         val settings = JSONObject().apply {
             put("isClient", true)
-            // The wireguard outbound prefers its own kernel tun over ours,
-            // and this app owns the VPN interface — so it stays on the
-            // built-in stack, which needs no privileges at all.
+            // The app owns the VPN interface, so the outbound must stay off
+            // the kernel tun it would otherwise ask to create.
             put("noKernelTun", true)
             put("secretKey", secret)
             put("address", JSONArray(p["address"].addrList(WARP_ADDRESS)))
@@ -509,6 +507,56 @@ object XrayConfig {
             put("settings", JSONObject(settings))
         }.toString()
         return FreeConfig(name, "wireguard", host, port, outbound, u)
+    }
+
+    // ------------------------------------------------------------ raw json
+
+    /**
+     * A whole Xray config pasted as one line — what the share site publishes.
+     * This mode needs an address and a port out of every entry to split and
+     * rank them, so the one proxy outbound is pulled out and the rest of the
+     * file (inbounds, dns, routing) is dropped.
+     */
+    private fun json(u: String): FreeConfig? {
+        val root = runCatching { JSONObject(u) }.getOrNull() ?: return null
+        val all = root.optJSONArray("outbounds") ?: return null
+        // The first outbound that speaks a protocol this mode runs; a
+        // freedom/dns one sitting in front of it is not a config.
+        val ob = (0 until all.length()).asSequence()
+            .mapNotNull { all.optJSONObject(it) }
+            .firstOrNull { it.optString("protocol") in JSON_PROTOCOLS }
+            ?: return null
+        val settings = ob.optJSONObject("settings") ?: return null
+
+        // Where the target lives depends on the protocol: flat for masque,
+        // behind "vnext"/"servers" for the others, "endpoint" for wireguard.
+        var host = ""
+        var port = 0
+        when (ob.optString("protocol")) {
+            "masque" -> {
+                host = settings.optString("address")
+                port = settings.optInt("port", 0)
+            }
+            "wireguard" -> {
+                val endpoint = settings.optJSONArray("peers")?.optJSONObject(0)?.optString("endpoint").orEmpty()
+                host = hostOf(endpoint).orEmpty()
+                port = portOf(endpoint) ?: 0
+            }
+            else -> {
+                val vnext = settings.optJSONArray("vnext")
+                val servers = settings.optJSONArray("servers")
+                val first = vnext?.optJSONObject(0) ?: servers?.optJSONObject(0)
+                host = first?.optString("address").orEmpty()
+                port = first?.optInt("port", 0) ?: 0
+            }
+        }
+        host = host.trim()
+        if (host.isEmpty() || host.any { it.isWhitespace() || it == '/' }) return null
+        if (port !in 1..65535) return null
+
+        val remarks = root.optString("remarks").takeIf { it.isNotBlank() }
+            ?: ob.optString("tag").takeIf { it.isNotBlank() }
+        return FreeConfig(displayName(remarks ?: host), ob.optString("protocol"), host, port, ob.toString(), u)
     }
 
     // ------------------------------------------------------------- internals
@@ -668,8 +716,8 @@ object XrayConfig {
     }
 
     /**
-     * The comma list of a share link, narrowed to entries that look like an
-     * address, with [fallback] standing in when nothing survives the filter.
+     * A comma list from a link, narrowed to entries that look like an
+     * address; [fallback] stands in when nothing survives.
      */
     private fun String?.addrList(fallback: String? = null): List<String> {
         val out = this.orEmpty()
@@ -695,9 +743,8 @@ object XrayConfig {
     }
 
     /**
-     * Whether a MASQUE path survives the one check Xray makes on it: it has to
-     * start at the root, and only the six URI templates it expands itself may
-     * leave braces behind.
+     * The one check Xray makes on a MASQUE path: rooted, and only the URI
+     * templates it expands itself may leave braces behind.
      */
     private fun masquePathOk(path: String): Boolean {
         if (!path.startsWith("/")) return false

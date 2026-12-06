@@ -313,12 +313,53 @@ object ConfigStore {
         // base64's alphabet has no colon, so "://" marks the plain form.
         val source = if (!text.contains("://")) decodeBase64Blob(text) ?: text else text
         val out = ArrayList<FreeConfig>()
+        // Whole configs are published pretty-printed across many lines, so a
+        // line that opens a brace is read through to its match first.
+        var block: StringBuilder? = null
         for (raw in source.lineSequence()) {
             val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
-            if (line.contains("://")) XrayConfig.parse(line)?.let { out.add(it) }
+            if (block != null) {
+                block.append('\n').append(line)
+            } else {
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
+                if (line.startsWith("{")) {
+                    block = StringBuilder(line)
+                } else if (line.contains("://")) {
+                    XrayConfig.parse(line)?.let { out.add(it) }
+                    continue
+                } else {
+                    continue
+                }
+            }
+            // Zero depth means the block is whole (or the whole config was
+            // on one line to begin with).
+            if (block != null && depth(block) == 0) {
+                XrayConfig.parse(block.toString())?.let { out.add(it) }
+                block = null
+            }
         }
+        block?.let { XrayConfig.parse(it.toString())?.let { out.add(it) } }
         return out
+    }
+
+    /**
+     * Brace balance of a JSON text, counting only braces outside strings so
+     * a "{" inside one does not end the block early.
+     */
+    private fun depth(text: CharSequence): Int {
+        var d = 0
+        var str = false
+        var esc = false
+        for (c in text) {
+            when {
+                esc -> esc = false
+                str && c == '\\' -> esc = true
+                c == '"' -> str = !str
+                !str && c == '{' -> d++
+                !str && c == '}' -> d--
+            }
+        }
+        return d
     }
 
     private fun decodeBase64Blob(text: String): String? {
