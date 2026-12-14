@@ -68,6 +68,7 @@ import com.soildtunnel.app.model.IpVersion
 import com.soildtunnel.app.model.Noize
 import com.soildtunnel.app.model.Protocol
 import com.soildtunnel.app.model.ScanMode
+import com.soildtunnel.app.model.SniSpoof
 import com.soildtunnel.app.model.SoildMode
 import com.soildtunnel.app.model.TorTransport
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -766,20 +767,20 @@ private fun TransportSection(
 
         Divider()
 
-        ToggleRow(
-            title = stringResource(R.string.fragment_title),
-            description = stringResource(R.string.fragment_desc),
-            checked = profile.fragment,
-            enabled = enabled,
-            onChange = { onProfileChange(profile.copy(fragment = it)) },
-        )
-        ToggleRow(
-            title = stringResource(R.string.ech_title),
-            description = stringResource(R.string.ech_desc),
-            checked = profile.ech,
-            enabled = enabled,
-            onChange = { onProfileChange(profile.copy(ech = it)) },
-        )
+        // Config mode hands the traffic to Xray instead of the engine, so the
+        // knobs this picker drives are dead there.
+        if (profile.protocol != Protocol.CONFIG) {
+            SettingLabel(stringResource(R.string.sni_spoof_label))
+            SegmentedSelector(
+                options = SniSpoof.entries,
+                selected = profile.sniSpoof,
+                onSelect = { onProfileChange(profile.withSniSpoof(it)) },
+                label = { sniSpoofLabel(it) },
+                enabled = enabled,
+            )
+            HelperText(stringResource(sniSpoofHint(profile.sniSpoof)))
+            Spacer(Modifier.height(16.dp))
+        }
         if (profile.protocol != Protocol.SOILD) {
             ToggleRow(
                 title = stringResource(R.string.masque_http2),
@@ -1665,6 +1666,19 @@ private fun chainLabel(mode: ChainMode): String = when (mode) {
     ChainMode.OFF -> stringResource(R.string.chain_off)
     ChainMode.TOR_OVER_WARP -> stringResource(R.string.chain_tor_over_warp)
     ChainMode.WARP_OVER_TOR -> stringResource(R.string.chain_warp_over_tor)
+}
+
+@Composable
+private fun sniSpoofLabel(level: SniSpoof): String = when (level) {
+    SniSpoof.OFF -> stringResource(R.string.sni_spoof_off)
+    SniSpoof.MEDIUM -> stringResource(R.string.sni_spoof_medium)
+    SniSpoof.STRONG -> stringResource(R.string.sni_spoof_strong)
+}
+
+private fun sniSpoofHint(level: SniSpoof): Int = when (level) {
+    SniSpoof.OFF -> R.string.sni_spoof_off_hint
+    SniSpoof.MEDIUM -> R.string.sni_spoof_medium_hint
+    SniSpoof.STRONG -> R.string.sni_spoof_strong_hint
 }
 
 @Composable

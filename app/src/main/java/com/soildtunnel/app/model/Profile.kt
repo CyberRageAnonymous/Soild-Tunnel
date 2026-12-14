@@ -84,6 +84,26 @@ enum class ChainMode { OFF, TOR_OVER_WARP, WARP_OVER_TOR }
 enum class TlsFp { OFF, CHROME, FIREFOX, SAFARI, RANDOM }
 
 /**
+ * How hard the client works to keep its ClientHello from being read or
+ * reset. OFF forces nothing and leaves the decision to Smart Auto.
+ */
+enum class SniSpoof { OFF, MEDIUM, STRONG }
+
+/**
+ * Names the strong level wears instead of the real MASQUE one. They all sit
+ * on Cloudflare, so an edge that answers with a real certificate still has
+ * one that chains for the name we asked for.
+ */
+private val FRONT_SNIS = listOf(
+    "www.cloudflare.com",
+    "cloudflare.com",
+    "dash.cloudflare.com",
+    "developers.cloudflare.com",
+    "community.cloudflare.com",
+    "one.one.one.one",
+)
+
+/**
  * User-tunable connection profile. Knows how to turn itself into the engine's
  * CLI arguments and environment variables.
  */
@@ -315,6 +335,28 @@ data class ConnectionProfile(
     /** True when the user pinned one specific gateway by hand. */
     val hasManualPeer: Boolean
         get() = endpointMode == EndpointMode.MANUAL_PEER && manualPeer.isNotBlank()
+
+    /** What the anti-DPI knobs below add up to, for the picker in Advanced. */
+    val sniSpoof: SniSpoof
+        get() = when {
+            ech -> SniSpoof.STRONG
+            fragment -> SniSpoof.MEDIUM
+            else -> SniSpoof.OFF
+        }
+
+    /** Moves to [level] and leaves every other knob where the user put it. */
+    fun withSniSpoof(level: SniSpoof): ConnectionProfile = when (level) {
+        SniSpoof.OFF -> copy(fragment = false, ech = false)
+        SniSpoof.MEDIUM -> copy(fragment = true, ech = false)
+        // Strong also shapes the hello like a browser unless the user picked
+        // one themselves: a fragmented hello with a library's fingerprint is
+        // an easy shape for a middlebox to single out.
+        SniSpoof.STRONG -> copy(
+            fragment = true,
+            ech = true,
+            tlsFp = if (tlsFp == TlsFp.OFF) TlsFp.CHROME else tlsFp,
+        )
+    }
 
     /**
      * Command-line arguments passed to the `soildtunnel` engine binary.
@@ -551,7 +593,13 @@ data class ConnectionProfile(
         }
         if (noProfileRetry) put("SOILDTUNNEL_WG_NO_PROFILE_RETRY", "1")
         sanitizedTlsGroups()?.let { put("SOILDTUNNEL_TLS_GROUPS", it) }
-        customSni.trim().takeIf { it.isNotEmpty() }?.let { put("SOILDTUNNEL_SNI", it) }
+        // A name typed by hand always wins; otherwise the strong level picks a
+        // fresh front each start so one blocked name can't follow us around.
+        if (customSni.isNotBlank()) {
+            put("SOILDTUNNEL_SNI", customSni.trim())
+        } else if (sniSpoof == SniSpoof.STRONG) {
+            put("SOILDTUNNEL_SNI", FRONT_SNIS.random())
+        }
         if (tlsFp != TlsFp.OFF) put("SOILDTUNNEL_TLS_FP", tlsFp.name.lowercase())
         if (coreLogLevel != CoreLogLevel.WARN) put("SOILDTUNNEL_LOG_LEVEL", coreLogLevel.raw)
 

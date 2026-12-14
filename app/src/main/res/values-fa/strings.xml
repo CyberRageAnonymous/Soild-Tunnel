@@ -161,10 +161,13 @@
     <!-- Transport tuning -->
     <string name="keepalive_label">Keepalive (ثانیه)</string>
     <string name="keepalive_default">پیش‌فرض</string>
-    <string name="fragment_title">قطعه‌قطعه‌سازی TLS</string>
-    <string name="fragment_desc">هندشیک TLS را تقسیم می‌کند تا از DPI رد شود</string>
-    <string name="ech_title">Client Hello رمزنگاری‌شده</string>
-    <string name="ech_desc">نام مقصد (SNI) را از دید DPI مخفی می‌کند</string>
+    <string name="sni_spoof_label">جعل SNI</string>
+    <string name="sni_spoof_off">خاموش</string>
+    <string name="sni_spoof_medium">متوسط</string>
+    <string name="sni_spoof_strong">قوی</string>
+    <string name="sni_spoof_off_hint">چیزی به هندشیک اضافه نمی‌شود — وقتی شبکه سالم است همین را انتخاب کن.</string>
+    <string name="sni_spoof_medium_hint">هندشیک TLS تکه‌تکه فرستاده می‌شود تا DPI هیچ‌وقت ClientHello را کامل نبیند.</string>
+    <string name="sni_spoof_strong_hint">همه‌ی سطح متوسط به‌علاوه‌ی شکل دست‌داد شبیه مرورگر و نام جعلی به‌جای نام واقعی.</string>
     <string name="mtu_label">MTU</string>
     <string name="mtu_desc">مقادیر پایین‌تر (1280) روی دیتای موبایل مطمئن‌ترند</string>
 

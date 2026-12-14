@@ -110,7 +110,30 @@ pub fn h2_peer(quic_peer: SocketAddr) -> SocketAddr {
     quic_peer
 }
 
-fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> {
+/// How the peer's certificate is checked on one dial attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verify {
+    /// SPKI pinned to the MASQUE leaf. Works whatever name goes out in SNI,
+    /// because edges that serve that leaf ignore the name entirely.
+    Pin,
+    /// Ordinary chain plus hostname check against the name we asked for.
+    /// Needed for edges that answer with a real certificate instead.
+    WebPki,
+}
+
+/// Edges do not agree on what to return for a spoofed name: some keep
+/// serving the pinned MASQUE leaf, others answer with a certificate for the
+/// name itself. A spoofed dial therefore gets both chances, in that order —
+/// the default MASQUE name only ever needs the pin.
+fn verify_order(cfg: &H2TunnelConfig) -> &'static [Verify] {
+    if cfg.sni == consts::CONNECT_SNI {
+        &[Verify::Pin]
+    } else {
+        &[Verify::Pin, Verify::WebPki]
+    }
+}
+
+fn build_tls(cfg: &H2TunnelConfig, verify: Verify) -> Result<boring::ssl::ConnectConfiguration> {
     let mut builder =
         SslConnector::builder(SslMethod::tls()).map_err(|e| SoildTunnelError::Tls(e.to_string()))?;
 
@@ -149,18 +172,10 @@ fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> 
         .set_private_key(&key)
         .map_err(|e| SoildTunnelError::Tls(e.to_string()))?;
 
-    // Install TLS verification:
-    // pin_endpoint=true with pins: pin-based verification (SNI can be spoofed)
-    // pin_endpoint=false: SslVerifyMode::NONE (default, required for Cloudflare MASQUE edges)
-    // front SNI (anything but the default MASQUE name): WebPKI chain plus
-    // hostname check, so filtered networks can be crossed behind an
-    // innocuous server name.
     let pin_refs: Vec<&[u8]> = cfg.expected_pins.iter().map(|p| p.as_slice()).collect();
-    let fronted = cfg.sni != crate::consts::CONNECT_SNI;
-    if fronted {
-        tls::install_webpki_verification(&mut *builder, &cfg.sni)?;
-    } else {
-        tls::install_verification(&mut *builder, cfg.pin_endpoint, &pin_refs)?;
+    match verify {
+        Verify::Pin => tls::install_verification(&mut *builder, cfg.pin_endpoint, &pin_refs)?,
+        Verify::WebPki => tls::install_webpki_verification(&mut *builder, &cfg.sni)?,
     }
 
     let connector = builder.build();
@@ -168,15 +183,60 @@ fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> 
         .configure()
         .map_err(|e| SoildTunnelError::Tls(e.to_string()))?;
 
-    // When using pin-based verification, SNI may be spoofed for DPI bypass,
-    // so hostname verification against the cert's CN/SAN is not applicable.
-    // Standard CA verification requires hostname matching.
-    let use_pin_verification =
-        !fronted && cfg.pin_endpoint && !cfg.expected_pins.is_empty();
-    config.set_verify_hostname(!use_pin_verification);
+    // A pin says nothing about the name in the certificate — the SNI is
+    // spoofed on purpose — so hostname matching only applies to the chain.
+    config.set_verify_hostname(verify == Verify::WebPki);
     config.set_use_server_name_indication(true);
 
     Ok(config)
+}
+
+/// One dial: TCP, then the ClientHello, split up first when the profile asks
+/// for it. Returns the open TLS stream ready for the HTTP/2 handshake.
+async fn connect_tls(
+    cfg: &H2TunnelConfig,
+    quiet: bool,
+) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> {
+    let frag_cfg = FragmentConfig::from_env();
+    if frag_cfg.enabled {
+        log_or_debug(
+            quiet,
+            format!(
+                "[h2] fragmenting client hello: size={}..{} delay={}..{}ms",
+                frag_cfg.size_min, frag_cfg.size_max, frag_cfg.delay_min_ms, frag_cfg.delay_max_ms
+            ),
+        );
+    }
+
+    let mut last: Option<String> = None;
+    for &verify in verify_order(cfg) {
+        let tls_config = build_tls(cfg, verify)?;
+        log_or_debug(quiet, format!("[h2] connecting tcp to {} ({verify:?})", cfg.peer));
+        let tcp = dial(cfg.peer).await?;
+        let _ = tcp.set_nodelay(true);
+        let fragment = FragmentingStream::new(tcp, frag_cfg);
+        match tokio_boring::connect(tls_config, &cfg.sni, fragment).await {
+            Ok(tls) => {
+                log_or_debug(
+                    quiet,
+                    format!(
+                        "[h2] tls established ({verify:?}); alpn={}",
+                        String::from_utf8_lossy(tls.ssl().selected_alpn_protocol().unwrap_or(b""))
+                    ),
+                );
+                return Ok(tls);
+            }
+            Err(e) => {
+                log::debug!("[h2] tls handshake as {verify:?} failed: {e}");
+                last = Some(e.to_string());
+            }
+        }
+    }
+
+    Err(SoildTunnelError::Tls(format!(
+        "h2 tls handshake: {}",
+        last.unwrap_or_else(|| "no verification path tried".into())
+    )))
 }
 
 fn build_connect_request(cfg: &H2TunnelConfig) -> Result<http::Request<()>> {
@@ -204,18 +264,7 @@ pub async fn verify_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Durati
     let data_check = data_check_enabled();
 
     let attempt = async {
-        let tls_config = build_tls(cfg)?;
-        let tcp = dial(cfg.peer).await?;
-        let _ = tcp.set_nodelay(true);
-        let frag_cfg = if crate::front_mode() {
-            FragmentConfig::disabled()
-        } else {
-            FragmentConfig::from_env()
-        };
-        let fragment = FragmentingStream::new(tcp, frag_cfg);
-        let tls = tokio_boring::connect(tls_config, &cfg.sni, fragment)
-            .await
-            .map_err(|e| SoildTunnelError::Tls(format!("h2 tls handshake: {e}")))?;
+        let tls = connect_tls(cfg, true).await?;
         let (h2, connection) = h2::client::handshake(tls)
             .await
             .map_err(|e| SoildTunnelError::Masque(format!("h2 handshake: {e}")))?;
@@ -308,18 +357,7 @@ pub async fn verify_h2_shallow(cfg: &H2TunnelConfig, timeout: Duration) -> Resul
     let start = Instant::now();
 
     let attempt = async {
-        let tls_config = build_tls(cfg)?;
-        let tcp = dial(cfg.peer).await?;
-        let _ = tcp.set_nodelay(true);
-        let frag_cfg = if crate::front_mode() {
-            FragmentConfig::disabled()
-        } else {
-            FragmentConfig::from_env()
-        };
-        let fragment = FragmentingStream::new(tcp, frag_cfg);
-        let _tls = tokio_boring::connect(tls_config, &cfg.sni, fragment)
-            .await
-            .map_err(|e| SoildTunnelError::Tls(format!("h2 tls handshake: {e}")))?;
+        let _tls = connect_tls(cfg, true).await?;
         Ok::<(), SoildTunnelError>(())
     };
 
@@ -344,32 +382,7 @@ pub async fn run(
     let mut ready_fired = false;
     let mut validate_successes: u32 = 0;
 
-    let tls_config = build_tls(&cfg)?;
-
-    log_or_debug(quiet, format!("[h2] connecting tcp to {}", cfg.peer));
-    let tcp = dial(cfg.peer).await?;
-    let _ = tcp.set_nodelay(true);
-
-    let frag_cfg = if crate::front_mode() {
-        FragmentConfig::disabled()
-    } else {
-        FragmentConfig::from_env()
-    };
-    if frag_cfg.enabled {
-        log_or_debug(quiet, format!(
-            "[h2] fragmenting client hello: size={}..{} delay={}..{}ms",
-            frag_cfg.size_min, frag_cfg.size_max, frag_cfg.delay_min_ms, frag_cfg.delay_max_ms
-        ));
-    }
-    let fragment = FragmentingStream::new(tcp, frag_cfg);
-
-    let tls = tokio_boring::connect(tls_config, &cfg.sni, fragment)
-        .await
-        .map_err(|e| SoildTunnelError::Tls(format!("h2 tls handshake: {e}")))?;
-    log_or_debug(quiet, format!(
-        "[h2] tls established; alpn={}",
-        String::from_utf8_lossy(tls.ssl().selected_alpn_protocol().unwrap_or(b""))
-    ));
+    let tls = connect_tls(&cfg, quiet).await?;
 
     let (h2, mut connection) = h2::client::handshake(tls)
         .await
@@ -653,5 +666,40 @@ fn bytes_to_ip(version: u8, bytes: &[u8]) -> Option<IpAddr> {
             Some(IpAddr::V6(b.into()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_with(sni: &str) -> H2TunnelConfig {
+        H2TunnelConfig {
+            peer: "162.159.198.2:443".parse().unwrap(),
+            sni: sni.to_string(),
+            authority: format!("{}:443", consts::CONNECT_SNI),
+            path: "/".to_string(),
+            cert_pem: Vec::new(),
+            key_pem: Vec::new(),
+            local_ipv4: Ipv4Addr::new(172, 16, 0, 2),
+            quiet: true,
+            pin_endpoint: true,
+            expected_pins: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_real_masque_name_only_ever_needs_the_pin() {
+        let cfg = config_with(consts::CONNECT_SNI);
+        assert_eq!(verify_order(&cfg), &[Verify::Pin] as &[Verify]);
+    }
+
+    #[test]
+    fn a_spoofed_name_also_gets_the_real_certificate_path() {
+        let cfg = config_with("www.cloudflare.com");
+        assert_eq!(
+            verify_order(&cfg),
+            &[Verify::Pin, Verify::WebPki] as &[Verify]
+        );
     }
 }

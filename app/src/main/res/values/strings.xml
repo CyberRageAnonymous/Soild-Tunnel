@@ -161,10 +161,13 @@
     <!-- Transport tuning -->
     <string name="keepalive_label">Keepalive (sec)</string>
     <string name="keepalive_default">Default</string>
-    <string name="fragment_title">TLS fragmentation</string>
-    <string name="fragment_desc">Split the TLS handshake to slip past DPI</string>
-    <string name="ech_title">Encrypted Client Hello</string>
-    <string name="ech_desc">Hide the destination name (SNI) from DPI</string>
+    <string name="sni_spoof_label">SNI spoofing</string>
+    <string name="sni_spoof_off">Off</string>
+    <string name="sni_spoof_medium">Medium</string>
+    <string name="sni_spoof_strong">Strong</string>
+    <string name="sni_spoof_off_hint">Nothing extra goes into the handshake — pick this on a clean network.</string>
+    <string name="sni_spoof_medium_hint">The TLS handshake goes out in pieces so DPI never sees a whole ClientHello.</string>
+    <string name="sni_spoof_strong_hint">Everything in Medium, plus a browser-shaped handshake and a front name instead of the real one.</string>
     <string name="mtu_label">MTU</string>
     <string name="mtu_desc">Lower values (1280) are safer on mobile data</string>
 
