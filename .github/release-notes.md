@@ -1,25 +1,29 @@
-# SoildTunnel v1.1.7
+# SoildTunnel v1.1.8
 
-Config mode picks up the two protocols the last release left out, so a
-WARP entry can sit in either list next to everything else.
+The main protocol gets the anti-DPI switch it was missing: one picker that
+decides how hard the client works to keep its ClientHello from being read.
 
-**Config mode**
-- `masque://` links are read now — both shapes they ship in: a WARP
-  identity, with the private key in the userinfo and its peer in
-  `publickey`, or a MASQUE server of your own that asks for a user/pass
-  or a set of headers.
-- `wireguard://` links, and the short `wg://`, as the WARP generators
-  write them: the client secret key, the peer's key, its endpoint, the
-  reserved bytes and the tunnel addresses it hands out.
-- A whole Xray config pasted into a list is read as well. It arrives
-  pretty-printed across many lines, so the list now reads it through to
-  its closing brace and keeps only the proxy outbound inside — inbounds,
-  dns and routing that came with it are dropped.
-- MASQUE and wireguard entries no longer fail the reachability check
-  before a session. Both talk UDP only, so a TCP dial at their port
-  could only ever call them dead.
+**SNI spoofing**
+- Three levels in the Advanced panel — Off, Medium and Strong — in place of
+  the separate fragmentation and ECH switches.
+- Medium sends the TLS handshake out in pieces, so a DPI box reading only the
+  first packet never gets a whole ClientHello. It works on the Soild protocol
+  now too; the fronted dial used to skip it.
+- Strong adds a browser-shaped handshake and swaps the real MASQUE name for a
+  front name picked fresh on every start from a small set of Cloudflare
+  domains. A name typed into the SNI field yourself always wins.
+- A spoofed name no longer decides how the edge is checked. The dial tries the
+  pinned MASQUE certificate first and falls back to a normal chain with a
+  hostname check, because edges disagree about what to return for a name they
+  were not asked for. The default MASQUE name is untouched and still pin-only.
 
-Everything from 1.1.6 — Config mode, Heavy Censorship and the probe fix
+**Credits**
+- The About panel and the README now list every project this app builds on —
+  Aether, Xray-core, hev-socks5-tunnel, Cloudflare WARP, Tor, IPtProxy,
+  quiche, boringtun, BoringSSL and the rest — with a line inviting their
+  creators to DM our Telegram channel.
+
+Everything from 1.1.7 — masque and wireguard share links, whole JSON configs
 — is included.
 
-Version: SoildTunnel 1.1.7 (version code 18).
+Version: SoildTunnel 1.1.8 (version code 19).
