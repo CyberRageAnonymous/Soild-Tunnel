@@ -107,6 +107,10 @@
     <string name="about_license_title">متن‌باز</string>
     <string name="about_license_note">AGPL v3 — سورس کد در گیت‌هاب موجود است</string>
     <string name="about_xray_note">حالت Config از Xray-core با مجوز MPL 2.0 استفاده می‌کند</string>
+    <string name="about_credits_title">قدردانی</string>
+    <string name="about_credits_note">پروژه‌هایی که این اپ روی آن‌ها ساخته شده</string>
+    <string name="about_credits_projects">Aether · Xray-core · hev-socks5-tunnel · Cloudflare WARP · Tor · IPtProxy · quiche · boringtun · BoringSSL · smoltcp · octets · tokio · h2 · reqwest · ring · x25519-dalek</string>
+    <string name="about_credits_dm">سازنده‌ی یکی از این‌ها هستی؟ توی کانال تلگرامی‌مون بهمون پیام بده.</string>
     <string name="menu_open">باز کردن منو</string>
     <string name="drawer_section_session">نشست</string>
     <string name="drawer_section_network">شبکه</string>

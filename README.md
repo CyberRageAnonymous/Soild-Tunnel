@@ -14,7 +14,7 @@ liquid-glass interface.
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android-3DDC84.svg)]()
 [![Min SDK](https://img.shields.io/badge/API-26%2B-green.svg)]()
-[![Version](https://img.shields.io/badge/Version-1.1.7-orange.svg)]()
+[![Version](https://img.shields.io/badge/Version-1.1.8-orange.svg)]()
 
 </div>
 
@@ -55,8 +55,11 @@ signatures so DPI boxes cannot fingerprint your tunnel traffic:
 
 `OFF` → `LIGHT` → `FIREWALL` → `BALANCED` → `GFW` → `AGGRESSIVE`
 
-Plus: **TLS ClientHello fragmentation**, **Encrypted Client Hello (ECH)**, and
-**custom SNI override** for maximum stealth.
+Plus an **SNI spoofing method** in three levels. `Medium` sends the TLS
+handshake out in pieces so DPI never gets to see a whole ClientHello.
+`Strong` adds a browser-shaped handshake on top and swaps the real MASQUE
+name for a fresh front on every start. **Encrypted Client Hello (ECH)** and
+a **custom SNI override** are still there for the rest.
 
 ### DNS Filtering
 
@@ -302,9 +305,9 @@ Grab the latest signed APK from the
 
 | File | Device | Notes |
 |------|--------|-------|
-| `SoildTunnel-1.1.7-arm64-v8a.apk` | Modern 64-bit phones | **Recommended** |
-| `SoildTunnel-1.1.7-armeabi-v7a.apk` | Older 32-bit phones | |
-| `SoildTunnel-1.1.7-universal.apk` | Any Android device | Largest file |
+| `SoildTunnel-1.1.8-arm64-v8a.apk` | Modern 64-bit phones | **Recommended** |
+| `SoildTunnel-1.1.8-armeabi-v7a.apk` | Older 32-bit phones | |
+| `SoildTunnel-1.1.8-universal.apk` | Any Android device | Largest file |
 
 **Installation:**
 1. Download the APK for your device architecture
@@ -346,7 +349,7 @@ gradle :app:assembleRelease
 
 The release build is fully automated via
 [`.github/workflows/build.yml`](.github/workflows/build.yml) — push a tag
-(`v1.1.7`) and GitHub Actions builds, signs, and publishes the APKs.
+(`v1.1.8`) and GitHub Actions builds, signs, and publishes the APKs.
 
 ---
 
@@ -363,8 +366,7 @@ The release build is fully automated via
 | IP Version | IPv4 | IPv4, IPv6, or Both |
 | MASQUE HTTP/2 | Off | Force HTTP/2 for MASQUE (bypasses QUIC blocks) |
 | Noize | Off | Anti-DPI obfuscation level |
-| Fragment | Off | TLS ClientHello fragmentation |
-| ECH | Off | Encrypted Client Hello |
+| SNI spoofing | Off | Off, Medium (split ClientHello), Strong (browser shape + a front name) |
 
 ### Config
 | Setting | Default | Description |
@@ -464,8 +466,30 @@ computed locally.
 
 ## Credits
 
-Part of the core engine is based on the
-[Aether](https://github.com/CluvexStudio/Aether) project.
+SoildTunnel stands on the work of these projects:
+
+**Protocols and services**
+- [Aether](https://github.com/CluvexStudio/Aether) — the core engine started from it
+- [Xray-core](https://github.com/XTLS/Xray-core) — what Config mode runs public share configs through
+- [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) — the tun2socks core
+- [Cloudflare WARP](https://www.cloudflare.com/1111/) — MASQUE and WireGuard endpoints
+- [Tor](https://www.torproject.org/) — the daemon, shipped through [tor-android](https://github.com/guardianproject/tor-android)
+- [IPtProxy](https://github.com/netzarchitekten/IPtProxy) — the obfs4, lyrebird, snowflake and meek transports
+
+**Native core**
+- [quiche](https://github.com/cloudflare/quiche) — QUIC and HTTP/3
+- [boringtun](https://github.com/cloudflare/boringtun) — WireGuard
+- [BoringSSL](https://github.com/google/boringssl) — TLS
+- [smoltcp](https://github.com/smoltcp-rs/smoltcp) — the userspace TCP/IP stack
+- [octets](https://github.com/cloudflare/octets) — byte buffers
+
+**Rust libraries**
+- [tokio](https://github.com/tokio-rs/tokio), [h2](https://github.com/hyperium/h2),
+  [reqwest](https://github.com/seanmonstar/reqwest), [ring](https://github.com/briansmith/ring),
+  [x25519-dalek](https://github.com/dalek-cryptography/x25519-dalek)
+
+If you created any of these, send us a DM on our
+[Telegram channel](https://t.me/cyberrageofficial).
 
 ---
 

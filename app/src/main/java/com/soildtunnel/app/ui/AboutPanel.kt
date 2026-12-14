@@ -102,6 +102,26 @@ fun AboutPanel(modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             LinkVectorRow(Icons.Rounded.Public, "github.com/XTLS/Xray-core", URL_XRAY)
+
+            Spacer(Modifier.height(14.dp))
+
+            // ---- Credits ----
+            SectionHeader(
+                title = stringResource(R.string.about_credits_title),
+                note = stringResource(R.string.about_credits_note),
+            )
+            Text(
+                text = stringResource(R.string.about_credits_projects),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.about_credits_dm),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LinkRow(R.drawable.ic_telegram, "t.me/cyberrageofficial", URL_TELEGRAM)
         }
     }
 }

@@ -107,6 +107,10 @@
     <string name="about_license_title">Open Source</string>
     <string name="about_license_note">AGPL v3 — source code available on GitHub</string>
     <string name="about_xray_note">Config mode runs Xray-core, released under MPL 2.0</string>
+    <string name="about_credits_title">Credits</string>
+    <string name="about_credits_note">Projects this app is built on</string>
+    <string name="about_credits_projects">Aether · Xray-core · hev-socks5-tunnel · Cloudflare WARP · Tor · IPtProxy · quiche · boringtun · BoringSSL · smoltcp · octets · tokio · h2 · reqwest · ring · x25519-dalek</string>
+    <string name="about_credits_dm">Created one of these? Send us a DM on our Telegram channel.</string>
     <string name="menu_open">Open menu</string>
     <string name="drawer_section_session">Session</string>
     <string name="drawer_section_network">Network</string>
