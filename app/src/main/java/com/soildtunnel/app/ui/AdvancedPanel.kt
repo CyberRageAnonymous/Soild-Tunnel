@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.soildtunnel.app.R
 import com.soildtunnel.app.core.ConfigStore
 import com.soildtunnel.app.core.ShareBridge
+import com.soildtunnel.app.core.XrayConfig
 import com.soildtunnel.app.model.ConnectionProfile
 import com.soildtunnel.app.model.ChainMode
 import com.soildtunnel.app.model.CoreLogLevel
@@ -449,7 +450,8 @@ private fun TorSection(
  * it is, and a manual refresh. Opens with a fetch so the box is never empty
  * on first use; the connect path refetches on its own once the TTL is up.
  * [list] is the source this panel stands for, and the one it loads on entry —
- * opening a card is what puts its list in use.
+ * opening a card is what puts its list in use. A link pasted at the bottom
+ * is read on the spot and pinned, so it lands in this list like any row.
  */
 @Composable
 private fun ConfigSection(list: ConfigStore.ListId) {
@@ -459,6 +461,8 @@ private fun ConfigSection(list: ConfigStore.ListId) {
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(ConfigStore.selectedUri(context)) }
+    var ownLink by remember { mutableStateOf("") }
+    var ownBad by remember { mutableStateOf(false) }
 
     fun refresh() {
         if (refreshing) return
@@ -467,6 +471,29 @@ private fun ConfigSection(list: ConfigStore.ListId) {
             runCatching { ConfigStore.refresh(context) }
             refreshing = false
         }
+    }
+
+    // The lists are fetched from other people's aggregators, so a link the
+    // user brings with them needs somewhere to land: read it here, pin it,
+    // and the session walks it exactly like a tapped row. A paste is often
+    // a whole file, so the first line that reads wins when the block as a
+    // whole does not.
+    fun useOwn() {
+        val cfg = XrayConfig.parse(ownLink)
+            ?: ownLink.lineSequence().firstNotNullOfOrNull { XrayConfig.parse(it) }
+        if (cfg == null) {
+            ownBad = true
+            return
+        }
+        ownBad = false
+        ownLink = ""
+        selected = cfg.uri
+        ConfigStore.select(context, cfg.uri, list)
+        Toast.makeText(
+            context,
+            context.getString(R.string.config_own_used, cfg.name),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     LaunchedEffect(list) {
@@ -479,7 +506,14 @@ private fun ConfigSection(list: ConfigStore.ListId) {
     }
 
     BoxColumn {
-        if (configs.isEmpty()) {
+        // A pasted link is not part of the fetched list, so it needs its own
+        // row: it shows what is pinned and gives the tap that unpins it.
+        val ownPinned = selected?.takeIf { raw -> configs.none { it.uri == raw } }
+        val rows = remember(configs, ownPinned) {
+            val own = ownPinned?.let { XrayConfig.parse(it) }
+            if (own != null) listOf(own) + configs else configs
+        }
+        if (rows.isEmpty()) {
             HelperText(
                 stringResource(
                     when {
@@ -490,7 +524,7 @@ private fun ConfigSection(list: ConfigStore.ListId) {
                 ),
             )
         } else {
-            SettingLabel(stringResource(R.string.config_count, configs.size))
+            SettingLabel(stringResource(R.string.config_count, rows.size))
             if (updatedAt > 0) {
                 HelperText(
                     stringResource(
@@ -507,7 +541,7 @@ private fun ConfigSection(list: ConfigStore.ListId) {
                     .heightIn(max = 340.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                configs.forEachIndexed { index, cfg ->
+                rows.forEachIndexed { index, cfg ->
                     val pinned = selected == cfg.uri
                     Row(
                         modifier = Modifier
@@ -556,7 +590,7 @@ private fun ConfigSection(list: ConfigStore.ListId) {
             Spacer(Modifier.height(6.dp))
             // The pin can live in the other list while this one is showing,
             // so the hint says what's actually on screen.
-            val pinnedHere = selected != null && configs.any { it.uri == selected }
+            val pinnedHere = selected != null && rows.any { it.uri == selected }
             HelperText(
                 stringResource(
                     when {
@@ -576,6 +610,33 @@ private fun ConfigSection(list: ConfigStore.ListId) {
                 ),
             )
         }
+
+        Spacer(Modifier.height(12.dp))
+        Divider()
+        SettingLabel(stringResource(R.string.config_own_label))
+        LtrOutlinedTextField(
+            value = ownLink,
+            onValueChange = {
+                ownLink = it
+                ownBad = false
+            },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("hy2://password@server:443") },
+            supportingText = if (ownBad) {
+                { Text(stringResource(R.string.config_own_bad)) }
+            } else {
+                null
+            },
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = { useOwn() },
+            enabled = ownLink.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.config_own_use))
+        }
+        HelperText(stringResource(R.string.config_own_hint))
         Spacer(Modifier.height(8.dp))
         HelperText(
             stringResource(

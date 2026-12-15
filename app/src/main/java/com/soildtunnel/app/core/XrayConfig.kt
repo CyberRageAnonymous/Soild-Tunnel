@@ -9,7 +9,7 @@ import org.json.JSONObject
 data class FreeConfig(
     /** Human-readable name from the share link (falls back to the host). */
     val name: String,
-    /** Protocol family: vless / vmess / trojan / ss / masque / wireguard. */
+    /** Protocol family: vless / vmess / trojan / ss / masque / wireguard / hysteria2. */
     val type: String,
     val host: String,
     val port: Int,
@@ -21,10 +21,10 @@ data class FreeConfig(
 
 /**
  * Turns a public share URI (vless://, vmess://, trojan://, ss://, masque://,
- * wireguard://) into the outbound half of an Xray JSON config and wraps it
- * with the local SOCKS inbound the TUN bridge dials. Anything that cannot be
- * expressed is dropped at parse time, so a malformed aggregator line never
- * costs a connection attempt later.
+ * wireguard://, hysteria2://) into the outbound half of an Xray JSON config
+ * and wraps it with the local SOCKS inbound the TUN bridge dials. Anything
+ * that cannot be expressed is dropped at parse time, so a malformed
+ * aggregator line never costs a connection attempt later.
  */
 object XrayConfig {
 
@@ -44,7 +44,7 @@ object XrayConfig {
 
     /** The protocols a whole pasted config can be carrying for this mode. */
     private val JSON_PROTOCOLS = setOf(
-        "vless", "vmess", "trojan", "shadowsocks", "masque", "wireguard",
+        "vless", "vmess", "trojan", "shadowsocks", "masque", "wireguard", "hysteria",
     )
 
     /** The tunnel address Cloudflare hands every WARP device. */
@@ -64,6 +64,8 @@ object XrayConfig {
                 u.startsWith("masque://") -> masque(u)
                 u.startsWith("wireguard://") -> wireguard(u)
                 u.startsWith("wg://") -> wireguard(u)
+                u.startsWith("hysteria2://") -> hysteria2(u)
+                u.startsWith("hy2://") -> hysteria2(u)
                 u.startsWith("{") -> json(u)
                 else -> null
             }
@@ -509,6 +511,86 @@ object XrayConfig {
         return FreeConfig(name, "wireguard", host, port, outbound, u)
     }
 
+    // ------------------------------------------------------------ hysteria2
+
+    /**
+     * hysteria2:// (and the short hy2://) the way panels write it: the
+     * password in the userinfo, and the server name, salamander obfuscation
+     * and bandwidth limits in the query. Xray runs it as its "hysteria"
+     * outbound over QUIC.
+     */
+    private fun hysteria2(u: String): FreeConfig? {
+        val body = if (u.startsWith("hy2://")) u.removePrefix("hy2://") else u.removePrefix("hysteria2://")
+        val main = body.substringBefore('#')
+        val name = displayName(body.substringAfter('#', ""))
+        val head = main.substringBefore('?')
+        val p = queryParams(main.substringAfter('?', ""))
+        val at = head.lastIndexOf('@')
+        if (at <= 0) return null
+        val auth = decode(head.substring(0, at))
+        if (auth.isBlank()) return null
+        val hostPort = head.substring(at + 1).trimEnd('/')
+        val host = hostOf(hostPort) ?: return null
+        val port = portOf(hostPort) ?: 443
+
+        // Salamander is the only obfuscation Xray implements; a link asking
+        // for another one would be read as unobfuscated and never answered.
+        val obfs = p["obfs"].orEmpty().lowercase()
+        if (obfs.isNotEmpty() && obfs != "salamander") return null
+        val password = (p["obfs-password"] ?: p["obfsPassword"] ?: p["obfs_password"]).orEmpty()
+        // With no key the packets get wrapped with nothing while the server
+        // unwraps with its own, so the link cannot work either way.
+        if (obfs == "salamander" && password.isEmpty()) return null
+
+        // An unreadable pin is dropped rather than ignored: for a server on
+        // a self-signed certificate that would mean trusting whoever answers.
+        val pinRaw = p["pinSHA256"] ?: p["pin"] ?: p["pinnedPeerCertSha256"]
+        val pin = if (pinRaw.isNullOrBlank()) null else certPin(pinRaw) ?: return null
+
+        val tls = JSONObject().apply {
+            // Hysteria2 checks the certificate against "sni" when the link
+            // carries one and against the address otherwise — the name the
+            // official client sends either way.
+            put("serverName", p["sni"]?.takeIf { it.isNotBlank() } ?: host)
+            pin?.let { put("pinnedPeerCertSha256", it) }
+        }
+
+        val outbound = JSONObject().apply {
+            put("protocol", "hysteria")
+            put(
+                "settings",
+                JSONObject().apply {
+                    put("version", 2)
+                    put("address", host)
+                    put("port", port)
+                },
+            )
+            put(
+                "streamSettings",
+                JSONObject().apply {
+                    put("network", "hysteria")
+                    put("security", "tls")
+                    put("tlsSettings", tls)
+                    put("hysteriaSettings", JSONObject().put("version", 2).put("auth", auth))
+                    val mask = JSONObject()
+                    if (obfs == "salamander") {
+                        mask.put(
+                            "udp",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("type", "salamander")
+                                    .put("settings", JSONObject().put("password", password)),
+                            ),
+                        )
+                    }
+                    bandwidths(p)?.let { mask.put("quicParams", it) }
+                    if (mask.length() > 0) put("finalmask", mask)
+                },
+            )
+        }.toString()
+        return FreeConfig(name, "hysteria2", host, port, outbound, u)
+    }
+
     // ------------------------------------------------------------ raw json
 
     /**
@@ -528,12 +610,13 @@ object XrayConfig {
             ?: return null
         val settings = ob.optJSONObject("settings") ?: return null
 
-        // Where the target lives depends on the protocol: flat for masque,
-        // behind "vnext"/"servers" for the others, "endpoint" for wireguard.
+        // Where the target lives depends on the protocol: flat for masque and
+        // hysteria, behind "vnext"/"servers" for the others, "endpoint" for
+        // wireguard.
         var host = ""
         var port = 0
         when (ob.optString("protocol")) {
-            "masque" -> {
+            "masque", "hysteria" -> {
                 host = settings.optString("address")
                 port = settings.optInt("port", 0)
             }
@@ -556,7 +639,7 @@ object XrayConfig {
 
         val remarks = root.optString("remarks").takeIf { it.isNotBlank() }
             ?: ob.optString("tag").takeIf { it.isNotBlank() }
-        return FreeConfig(displayName(remarks ?: host), ob.optString("protocol"), host, port, ob.toString(), u)
+        return FreeConfig(displayName(remarks ?: host), typeLabel(ob.optString("protocol")), host, port, ob.toString(), u)
     }
 
     // ------------------------------------------------------------- internals
@@ -756,6 +839,59 @@ object XrayConfig {
             .replace("{&target,ipproto}", "")
             .replace("{&ipproto,target}", "")
         return !left.contains('{') && !left.contains('}')
+    }
+
+    /** The list shows "hysteria2"; an Xray config calls the same thing "hysteria". */
+    private fun typeLabel(protocol: String): String =
+        if (protocol == "hysteria") "hysteria2" else protocol
+
+    /**
+     * The up/down a hysteria2 link asks for, as the bytes per second Xray's
+     * bandwidth field counts. Left out when the link carries no number Xray
+     * accepts — the dial then settles for plain BBR.
+     */
+    private fun bandwidths(p: Map<String, String>): JSONObject? {
+        val up = bitRate(p["up"] ?: p["upmbps"]) ?: return null
+        val down = bitRate(p["down"] ?: p["downmbps"]) ?: return null
+        // Xray refuses anything under 64 KB/s, which would fail the config
+        // instead of just the limit.
+        if (up < 65_536 || down < 65_536) return null
+        return JSONObject().apply {
+            put("brutalUp", up.toString())
+            put("brutalDown", down.toString())
+        }
+    }
+
+    /**
+     * Megabits per second from a link value, as bytes per second. Panels
+     * write a plain number or "50 mbps"; anything carrying another unit is
+     * left out rather than read at the wrong size.
+     */
+    private fun bitRate(raw: String?): Long? {
+        val s = raw?.trim()?.lowercase() ?: return null
+        val num = s.takeWhile { it.isDigit() || it == '.' }.toFloatOrNull() ?: return null
+        if (num <= 0f || num > 100_000f) return null
+        val unit = s.dropWhile { it.isDigit() || it == '.' || it == ' ' }
+        if (unit.isNotEmpty() && unit != "m" && !unit.startsWith("mb")) return null
+        // One megabit per second is 128 KB per second.
+        return (num * 131_072.0).toLong()
+    }
+
+    /** A certificate pin from a link, as the 64 hex digits Xray reads. */
+    private fun certPin(raw: String): String? {
+        val v = raw.trim()
+        if (v.length == 64 && v.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return v.lowercase()
+        }
+        val b64 = v.replace(":", "").replace("-", "+").replace('_', '/')
+        val padded = if (b64.length % 4 == 0) b64 else b64 + "=".repeat(4 - b64.length % 4)
+        val bytes = runCatching { Base64.decode(padded, Base64.DEFAULT) }.getOrNull() ?: return null
+        if (bytes.size != 32) return null
+        val hex = "0123456789abcdef"
+        return bytes.joinToString("") { b ->
+            val v8 = b.toInt() and 0xFF
+            "${hex[v8 shr 4]}${hex[v8 and 0xF]}"
+        }
     }
 
     /** A Curve25519 secret or public key, in hex or in base64. */

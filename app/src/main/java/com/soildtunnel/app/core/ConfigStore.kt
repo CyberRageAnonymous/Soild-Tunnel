@@ -456,12 +456,12 @@ object ConfigStore {
     }
 
     /**
-     * Outbounds that talk UDP and never answer a TCP dial: masque runs on
-     * QUIC and wireguard on its own port, so probing them over TCP would
-     * rank every one of them as a dead node.
+     * Outbounds that talk UDP and never answer a TCP dial: masque and
+     * hysteria2 run on QUIC and wireguard on its own port, so probing them
+     * over TCP would rank every one of them as a dead node.
      */
     private fun udpOnly(cfg: FreeConfig): Boolean =
-        cfg.type == "masque" || cfg.type == "wireguard"
+        cfg.type == "masque" || cfg.type == "wireguard" || cfg.type == "hysteria2"
 
     private fun tcpOpen(host: String, port: Int): Boolean = try {
         Socket().use { socket ->

@@ -2,6 +2,7 @@
 
 The main protocol gets the anti-DPI switch it was missing: one picker that
 decides how hard the client works to keep its ClientHello from being read.
+Config mode picks up Hysteria2 along the way.
 
 **SNI spoofing**
 - Three levels in the Advanced panel — Off, Medium and Strong — in place of
@@ -16,6 +17,19 @@ decides how hard the client works to keep its ClientHello from being read.
   pinned MASQUE certificate first and falls back to a normal chain with a
   hostname check, because edges disagree about what to return for a name they
   were not asked for. The default MASQUE name is untouched and still pin-only.
+
+**Hysteria2**
+- `hysteria2://` links — and the short `hy2://` — are read in Config mode now,
+  so a Hysteria2 entry in either list runs through Xray-core next to
+  everything else.
+- The salamander obfuscation those links carry is applied to the QUIC packets
+  it wraps, and an `up`/`down` pair switches on the brutal rate it asks for.
+  A `pinSHA256` in the link is honored; without one the certificate is
+  verified normally, because Xray dropped the skip-verification switch.
+- No public list carries these links yet, so either Config card ends with a
+  box for a link of your own: paste it, tap **Use this link**, and connect
+  walks that one instead of the list until you unpin it. It reads every other
+  share link too, not just Hysteria2.
 
 **Credits**
 - The About panel and the README now list every project this app builds on —

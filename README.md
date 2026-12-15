@@ -44,7 +44,7 @@ No accounts. No logs. No trackers. One tap and you're free.
 | **GOOL** | Double-tunnel mode (WARP inside WARP) for maximum anti-DPI. |
 | **TUIC** | Modern QUIC (v5) over a server you bring yourself — your own endpoint, no WARP involved. |
 | **Tor** | Routes the whole device through the Tor network with official built-in bridges (or your own) and a pinnable exit country. |
-| **Config** | Runs free share links other people publish through Xray-core. No server of your own, nothing to set up — two lists, a refresh button, and one entry you can pin. |
+| **Config** | Runs share links through Xray-core — two lists of free public configs, a refresh button, one entry you can pin, and a box for a link of your own. Nothing to set up. |
 | **Heavy Censorship** | For networks where nothing connects on the first try: a ladder that climbs from Smart Auto through Tor over obfs4, Snowflake and Meek, then starts over instead of giving up. |
 | **Smart Auto** | Fingerprints your network's DPI and picks the best protocol automatically, with IPv6-plane racing and a 24h per-network strategy memory. |
 
@@ -195,7 +195,13 @@ SOCKS port and the TUN points at it — the rest of the app behaves exactly as
 it does on every other protocol. VLESS, VMess, Trojan and Shadowsocks all
 work, and the `masque://` and `wireguard://` links WARP generators hand out
 are read too, so a WARP identity or a MASQUE server of your own can sit in
-either list alongside them.
+either list alongside them. `hysteria2://` links (and the short `hy2://`)
+are read as well — salamander obfuscation and the bandwidth limits they
+carry included.
+
+A link you bring yourself has a box of its own at the bottom of either
+card: paste it, tap **Use this link**, and connect walks that one instead
+of the list until you unpin it.
 
 Two lists sit in the Advanced panel, and opening a card puts that list in
 use:
@@ -210,12 +216,13 @@ use:
   release needed.
 
 Nothing gets in unchecked. Every entry is parsed into an outbound,
-de-duplicated and dropped unless it accepts a TCP connection — masque and
-wireguard entries skip that step, since they only speak UDP and a TCP dial
-at their port would always call them dead — then spread across sources so
-one operator cannot fill the whole list. Before a session starts, an entry
-has to carry real traffic back through the tunnel — a SOCKS connect with its
-reply read in full, then a plain HTTP request that gets an HTTP answer.
+de-duplicated and dropped unless it accepts a TCP connection — masque,
+wireguard and hysteria2 entries skip that step, since they only speak UDP
+and a TCP dial at their port would always call them dead — then spread
+across sources so one operator cannot fill the whole list. Before a session
+starts, an entry has to carry real traffic back through the tunnel — a SOCKS
+connect with its reply read in full, then a plain HTTP request that gets an
+HTTP answer.
 
 Tap any entry to make it **the only one** the next connect tries, and tap
 it again to go back to walking the list. The pick is kept between launches,
